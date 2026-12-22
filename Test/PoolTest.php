@@ -32,9 +32,9 @@ class PoolTest extends TestCase
 
     public function testReadsRealAnswers(): void
     {
-        $results = $this->check(['ok' => ['/ok', ['title' => true]], 'moved' => ['/moved'], 'broken' => ['/broken'], 'metadata' => ['/metadata']]);
+        $results = $this->check(['ok' => ['/ok'], 'moved' => ['/moved'], 'broken' => ['/broken'], 'metadata' => ['/metadata']]);
 
-        $this->assertSame([true, 200, 'Fine'], [$results['ok']['ok'], $results['ok']['status'], $results['ok']['title']]);
+        $this->assertSame([true, 200], [$results['ok']['ok'], $results['ok']['status']]);
         $this->assertGreaterThanOrEqual(0, $results['ok']['ms']);
         $this->assertSame([true, 200], [$results['moved']['ok'], $results['moved']['status']]);
         $this->assertStringEndsWith('/ok', $results['moved']['hops'][0]['to']);
@@ -47,7 +47,7 @@ class PoolTest extends TestCase
         $results = $this->check(array_fill(0, 6, ['/slow/80']));
 
         $this->assertSame(array_fill(0, 6, true), array_column($results, 'ok'));
-        $this->assertSame('2', $this->check([['/most', ['title' => true]]])[0]['title'], 'the most the site ever saw at once');
+        $this->assertSame(202, $this->check([['/most']])[0]['status'], 'the most the site ever saw at once');
     }
 
     public function testASlowSiteTimesOutAlone(): void
@@ -71,9 +71,9 @@ class PoolTest extends TestCase
     public function testReadsOnlyTheStartOfABigPage(): void
     {
         $before = memory_get_peak_usage();
-        $result = $this->check([['/big', ['title' => true]]])[0];
+        $result = $this->check([['/big']])[0];
 
-        $this->assertSame([true, 200, 'Big page'], [$result['ok'], $result['status'], $result['title']]);
+        $this->assertSame([true, 200], [$result['ok'], $result['status']]);
         $this->assertLessThan(3_000_000, memory_get_peak_usage() - $before);
     }
 

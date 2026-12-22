@@ -166,7 +166,7 @@ final class Monitors extends Base
     {
         $saved = json_decode((string) $monitor['options'], true);
 
-        return array_intersect_key((is_array($saved) ? $saved : []) + self::OPTIONS, self::OPTIONS);
+        return array_replace(self::OPTIONS, array_intersect_key(is_array($saved) ? $saved : [], self::OPTIONS));
     }
 
     /**

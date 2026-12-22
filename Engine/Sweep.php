@@ -27,6 +27,7 @@ final class Sweep extends Base
 
         $checked = 0;
         if ($settings->stoppedAt('checks') === 0) {
+            $this->lookoutSites->sync($now);
             $checked = $this->check($this->due($now), $deadline, $trigger === 'cli');
             $this->lookoutBeats->overdue($this->now());
         }

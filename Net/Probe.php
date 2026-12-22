@@ -16,7 +16,6 @@ namespace Kanboard\Plugin\Lookout\Net;
 final class Probe
 {
     public const MAX_REDIRECTS = 5;
-    public const TITLE_LENGTH = 80;
     public const ERRORS = [
         'invalid', 'port', 'dns', 'private', 'blocked', 'downgrade', 'redirects', 'text_private', // refused before asking
         'timeout', 'connect', 'tls', 'cert', 'cert_expired', 'cert_name', 'dropped', // no answer
@@ -36,11 +35,10 @@ final class Probe
     private array $hops = [];
     private ?string $error = null;
     private bool $done = false;
-    private ?string $title = null;
 
     /**
-     * @param array{url: string, method?: string, expect?: string, timeout?: int, text?: string, headers?: array<string, string>, title?: bool} $spec
-     *     `expect` lists statuses and ranges, as in "200-399,403". `title` keeps the page's title, to suggest a name.
+     * @param array{url: string, method?: string, expect?: string, timeout?: int, text?: string, headers?: array<string, string>} $spec
+     *     `expect` lists statuses and ranges, as in "200-399,403".
      */
     public function __construct(#[\SensitiveParameter] private readonly array $spec, private readonly AddressGuard $guard)
     {
@@ -60,8 +58,8 @@ final class Probe
         if ($this->target !== null && $this->target['scheme'] === 'https' && $target['scheme'] === 'http') {
             return $this->stop('downgrade');
         }
-        $needsBody = ($this->spec['text'] ?? '') !== '' || ($this->spec['title'] ?? false);
-        if (($this->spec['text'] ?? '') !== '' && AddressGuard::isPrivateAddress($target['ip'])) {
+        $needsBody = ($this->spec['text'] ?? '') !== '';
+        if ($needsBody && AddressGuard::isPrivateAddress($target['ip'])) {
             return $this->stop('text_private');
         }
         $left = (int) round(1000 * (($this->spec['timeout'] ?? 10) - $this->spent));
@@ -131,9 +129,6 @@ final class Probe
         }
 
         $this->done = true;
-        if ($this->spec['title'] ?? false) {
-            $this->title = self::pageTitle($answer['body']);
-        }
         if (!self::matches((string) $this->status, $this->spec['expect'] ?? '200-399')) {
             $this->error = 'status';
         } elseif (($this->spec['text'] ?? '') !== '' && !str_contains($answer['body'], $this->spec['text'])) {
@@ -141,7 +136,7 @@ final class Probe
         }
     }
 
-    /** @return array{ok: bool, error: ?string, status: int, ms: ?int, cert_until: ?int, hops: list<array{status: int, to: string}>, ip: ?string, title?: string} */
+    /** @return array{ok: bool, error: ?string, status: int, ms: ?int, cert_until: ?int, hops: list<array{status: int, to: string}>, ip: ?string} */
     public function result(): array
     {
         return [
@@ -152,7 +147,7 @@ final class Probe
             'cert_until' => $this->certUntil,
             'hops' => $this->hops,
             'ip' => $this->target['ip'] ?? null, // to tell our own outage from theirs; never stored
-        ] + ($this->title === null ? [] : ['title' => $this->title]);
+        ];
     }
 
     /** Text from a website, made safe to keep: one line, no control or direction characters, cut to $length. */
@@ -177,13 +172,6 @@ final class Probe
         }
 
         return false;
-    }
-
-    private static function pageTitle(string $body): string
-    {
-        return preg_match('~<title[^>]*>(.*?)</title>~is', $body, $m) === 1
-            ? self::clean(html_entity_decode($m[1], ENT_QUOTES | ENT_HTML5, 'UTF-8'), self::TITLE_LENGTH)
-            : '';
     }
 
     /** Where a Location header leads. The guard judges what comes out. */

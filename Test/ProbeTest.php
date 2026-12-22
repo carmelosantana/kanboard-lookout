@@ -204,15 +204,11 @@ class ProbeTest extends TestCase
         $this->assertSame('text_private', $probe->result()['error']);
     }
 
-    public function testTheTitleIsCleanedAndOnlyKeptWhenAsked(): void
+    public function testTextIsCleanedBeforeItIsKept(): void
     {
-        $body = "<head><title>\n  Harvest &amp; Co \u{202e}evil\u{0007} " . str_repeat('x', 200) . '</title>';
-        $this->assertArrayNotHasKey('title', $this->run1($this->probe(), $this->answer(200, 0.1, ['body' => $body])));
-        $title = $this->run1($this->probe(['title' => true]), $this->answer(200, 0.1, ['body' => $body]))['title'];
-
-        $this->assertStringStartsWith('Harvest & Co evil x', $title);
-        $this->assertSame(80, mb_strlen($title));
-        $this->assertSame('', $this->run1($this->probe(['title' => true]), $this->answer(200, 0.1, ['body' => "<title>\xff\xfe</title>"]))['title']);
+        $this->assertSame('Harvest & Co evil', Probe::clean("\n  Harvest & Co \u{202e}evil\u{0007} ", 80));
+        $this->assertSame(80, mb_strlen(Probe::clean(str_repeat('é', 200), 80)));
+        $this->assertSame('', Probe::clean("\xff\xfe", 80));
     }
 
     public function testHeadAsksForNoBody(): void

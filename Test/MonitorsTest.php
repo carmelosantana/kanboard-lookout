@@ -79,7 +79,7 @@ class MonitorsTest extends LookoutTestCase
 
         $this->assertNull($edit(['name' => 'Shop', 'every' => '300', 'expect' => '200, 301-302', 'timeout' => 99, 'text' => 'Basket', 'method' => 'HEAD', 'headers' => ['X-Key' => 'vault://7/password']]));
         $this->assertSame(['Shop', 300], [$this->monitor($id)['name'], (int) $this->monitor($id)['every_s']]);
-        $this->assertSame(['method' => 'HEAD', 'expect' => '200,301-302', 'timeout' => 30, 'text' => 'Basket', 'headers' => ['X-Key' => 'vault://7/password']], array_replace(array_flip(['method', 'expect', 'timeout', 'text', 'headers']), Monitors::options($this->monitor($id))));
+        $this->assertSame(['method' => 'HEAD', 'expect' => '200,301-302', 'timeout' => 30, 'text' => 'Basket', 'headers' => ['X-Key' => 'vault://7/password']], Monitors::options($this->monitor($id)));
 
         foreach (['name' => ' ', 'every' => 61, 'expect' => '200-', 'text' => str_repeat('x', 257)] as $field => $value) {
             $this->assertSame($field, $edit([$field => $value]));
@@ -122,7 +122,7 @@ class MonitorsTest extends LookoutTestCase
         $settings->saveProject($project, ['email' => '1', 'unknown' => 'x']);
         $settings->saveProject($project, ['footfall' => '0']);
 
-        $this->assertSame(['footfall' => false, 'task' => true, 'email' => true, 'hook' => '', 'stopped' => 0], array_replace(['footfall' => 0, 'task' => 0, 'email' => 0, 'hook' => 0, 'stopped' => 0], $settings->project($project)));
+        $this->assertSame(['footfall' => false, 'task' => true, 'email' => true, 'hook' => '', 'stopped' => 0, 'left' => [], 'refused' => []], $settings->project($project));
     }
 
     public function testOnlyPrivateRangesCanBeOpened(): void

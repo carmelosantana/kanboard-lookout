@@ -18,8 +18,11 @@ final class Settings extends Base
         'keep_checks' => [14, 2, 90], 'keep_hours' => [90, 14, 400], 'keep_days' => [400, 90, 1500],
     ];
 
-    /** A project's choices and their defaults. `hook` is a Vault reference, never an address. */
-    public const PROJECT = ['footfall' => true, 'task' => true, 'email' => false, 'hook' => '', 'stopped' => 0];
+    /**
+     * A project's choices and their defaults. `hook` is a Vault reference, never an address. `left` holds Footfall sites a
+     * person took off the list, `refused` the ones that could not be added and why.
+     */
+    public const PROJECT = ['footfall' => true, 'task' => true, 'email' => false, 'hook' => '', 'stopped' => 0, 'left' => [], 'refused' => []];
 
     /** When the switch was turned off, or 0. Read past Kanboard's cache: a long run must notice. */
     public function stoppedAt(string $switch): int
@@ -117,12 +120,12 @@ final class Settings extends Base
         return (int) $this->configModel->get('lookout_agents_pause', 0) === 1;
     }
 
-    /** @return array{footfall: bool, task: bool, email: bool, hook: string, stopped: int} */
+    /** @return array{footfall: bool, task: bool, email: bool, hook: string, stopped: int, left: list<int>, refused: array<int, string>} */
     public function project(int $projectId): array
     {
         $saved = json_decode((string) $this->db->table('lookout_projects')->eq('project_id', $projectId)->findOneColumn('settings'), true);
 
-        return array_intersect_key((is_array($saved) ? $saved : []) + self::PROJECT, self::PROJECT);
+        return array_replace(self::PROJECT, array_intersect_key(is_array($saved) ? $saved : [], self::PROJECT));
     }
 
     public function saveProject(int $projectId, array $changes): void
@@ -133,6 +136,7 @@ final class Settings extends Base
                 $settings[$name] = match (gettype($default)) {
                     'boolean' => (bool) $changes[$name],
                     'integer' => (int) $changes[$name],
+                    'array' => (array) $changes[$name],
                     default => (string) $changes[$name],
                 };
             }

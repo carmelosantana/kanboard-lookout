@@ -4,6 +4,10 @@ namespace Kanboard\Plugin\Lookout;
 
 use Closure;
 use Kanboard\Core\Plugin\Base;
+use Kanboard\Core\Security\Role;
+use Kanboard\Plugin\Agents\Model\AgentTable;
+use Kanboard\Plugin\Lookout\Api\Procedures;
+use Kanboard\Plugin\Lookout\Api\Tools;
 use Kanboard\Plugin\Lookout\Engine\Sweep;
 use Kanboard\Plugin\Lookout\Net\AddressGuard;
 use Kanboard\Plugin\Lookout\Net\Outside;
@@ -13,7 +17,7 @@ class Plugin extends Base
 {
     public function initialize(): void
     {
-        foreach (['Settings', 'Events', 'Monitors', 'Incidents', 'Beats', 'Alerts', 'History', 'Words'] as $name) {
+        foreach (['Settings', 'Events', 'Monitors', 'Incidents', 'Beats', 'Alerts', 'History', 'Words', 'Access', 'Actions', 'Sites'] as $name) {
             $class = __NAMESPACE__ . '\\Model\\' . $name;
             $this->container['lookout' . $name] = static fn (Container $c): object => new $class($c);
         }
@@ -23,10 +27,22 @@ class Plugin extends Base
         // Everything that reaches outside this process, so a test can stand in for it.
         $this->container['lookoutOutside'] = static fn (Container $c): Outside => new Outside($c);
         $this->container['lookoutClock'] = static fn (): Closure => time(...);
+        $this->container['lookoutAgents'] = static fn (Container $c): Closure => static fn (int $user): bool =>
+            isset($c['pluginLoader'], $c['pluginLoader']->getPlugins()['Agents']) && (new AgentTable($c))->isAgent($user);
         $this->container['lookoutSleep'] = static fn (): Closure => sleep(...);
         foreach (['Ask' => 'ask', 'Post' => 'post', 'Mail' => 'mail'] as $name => $method) {
             $this->container['lookout' . $name] = static fn (Container $c): Closure => $c['lookoutOutside']->$method(...);
         }
+
+        if (isset($this->container['api'])) {
+            (new Procedures($this->container))->register($this->api->getProcedureHandler());
+        }
+
+        $this->projectAccessMap->add('LookoutController', '*', Role::PROJECT_VIEWER);
+        $this->projectAccessMap->add('LookoutWorkController', '*', Role::PROJECT_MEMBER);
+        $this->projectAccessMap->add('LookoutManageController', '*', Role::PROJECT_MANAGER);
+        $this->applicationAccessMap->add('LookoutAdminController', '*', Role::APP_ADMIN);
+        $this->applicationAccessMap->add('LookoutBeatController', 'beat', Role::APP_PUBLIC);
 
         $this->hook->on('foreman:jobs', fn (): array => [[
             'id' => 'lookout.check',
@@ -36,6 +52,19 @@ class Plugin extends Base
             'budget' => 10,
             'run' => fn (int $deadline, string $trigger): array => $this->container['lookoutSweep']->run($deadline, $trigger),
         ]]);
+    }
+
+    /** Local handlers named by mcp-tools.json. */
+    public function getMcpHandlers(): array
+    {
+        return (new Tools($this->container))->handlers();
+    }
+
+    /** A tool that would only be refused is not offered. */
+    public function isMcpToolEnabled(string $tool): bool
+    {
+        return $tool === 'lookout_read' || ($this->lookoutSettings->stoppedAt('writes') === 0
+            && (!in_array($tool, ['lookout_pause', 'lookout_removal'], true) || $this->lookoutSettings->agentsMayPause()));
     }
 
     public function getPluginName(): string

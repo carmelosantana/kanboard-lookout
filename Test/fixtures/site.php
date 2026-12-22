@@ -8,10 +8,10 @@ $answer = static function (string $path) use (&$most): string {
     [$status, $headers, $body] = match ($path) {
         '/moved' => [302, "Location: /ok?token=secret\r\n", ''],
         '/metadata' => [302, "Location: http://169.254.169.254/latest/\r\n", ''],
-        '/big' => [200, '', '<title>Big page</title>' . str_repeat('x', 5_000_000)],
+        '/big' => [200, '', str_repeat('x', 5_000_000)],
         '/broken' => [502, '', ''],
-        '/most' => [200, '', "<title>$most</title>"],
-        default => [200, '', '<title>Fine</title>'],
+        '/most' => [200 + $most, '', ''],
+        default => [200, '', 'Fine'],
     };
 
     return "HTTP/1.1 $status X\r\n{$headers}Content-Length: " . strlen($body) . "\r\nConnection: close\r\n\r\n$body";

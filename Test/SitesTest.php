@@ -1,0 +1,111 @@
+<?php
+
+namespace Kanboard\Plugin\Lookout\Test;
+
+use Kanboard\Core\Security\Role;
+
+require_once __DIR__ . '/LookoutTestCase.php';
+
+/** Footfall's sites are watched without being typed again. */
+class SitesTest extends LookoutTestCase
+{
+    private array $footfall = [];
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->container['footfallSites'] = fn (): object => new class ($this->footfall) {
+            public function __construct(private array &$sites)
+            {
+            }
+
+            public function forProject(int $id): array
+            {
+                return array_values(array_filter($this->sites, static fn (array $s): bool => $s['project_id'] === $id));
+            }
+        };
+    }
+
+    public function testASiteIsWatchedEveryFiveMinutesFromTheNextRun(): void
+    {
+        $project = $this->project();
+        $this->found($project, 1, 'shop.example', 'Shop');
+        $this->sweep();
+
+        $monitor = $this->rows('monitors')[0];
+        $this->assertSame(['footfall', 1, 'Shop', 300, 'https://shop.example/', 'up'], [$monitor['source'], (int) $monitor['source_id'], $monitor['name'], (int) $monitor['every_s'], $monitor['url'], $monitor['state']]);
+        $this->sweep();
+        $this->assertCount(1, $this->rows('monitors'));
+    }
+
+    public function testWhatIsWatchedAlreadyOrRemovedIsNotAddedAgain(): void
+    {
+        $project = $this->project();
+        $this->site($project, 'https://shop.example/health');
+        $this->found($project, 1, 'shop.example');
+        $this->found($project, 2, 'blog.example');
+        $this->sweep();
+        $this->assertCount(2, $this->rows('monitors'));
+
+        $this->member($project, $this->login('mia'), Role::PROJECT_MANAGER);
+        $this->container['lookoutActions']->remove([(int) $this->rows('monitors')[1]['id']]);
+        $this->sweep();
+        $this->assertCount(1, $this->rows('monitors'));
+        $this->assertSame(['watched', 'removed'], array_column($this->container['lookoutSites']->found($project), 'state'));
+
+        $this->container['lookoutSites']->watch($project, 2, $this->now);
+        $this->assertCount(2, $this->rows('monitors'), 'a person can take it back');
+    }
+
+    public function testSkippedSitesSayWhy(): void
+    {
+        $project = $this->project();
+        $this->dns['intern.example'] = ['10.0.0.5'];
+        $this->found($project, 1, 'intern.example');
+        $this->found($project, 2, 'app.example', 'App', 'app');
+        $this->found($project, 3, '');
+        $this->sweep();
+
+        $this->assertSame([], $this->rows('monitors'));
+        $this->assertSame([['refused', 'private']], array_map(static fn (array $s): array => [$s['state'], $s['why']], $this->container['lookoutSites']->found($project)));
+    }
+
+    public function testAMovedSiteIsFollowed(): void
+    {
+        $project = $this->project();
+        $this->found($project, 1, 'old.example');
+        $this->sweep();
+        $this->footfall[0]['domain'] = 'new.example';
+        $this->sweep();
+
+        $this->assertCount(1, $this->rows('monitors'));
+        $this->assertSame('https://new.example/', $this->rows('monitors')[0]['url']);
+    }
+
+    public function testTheProjectAndTheServerCanSwitchItOff(): void
+    {
+        $project = $this->project();
+        $this->found($project, 1, 'shop.example');
+        $this->container['lookoutSettings']->saveProject($project, ['footfall' => false]);
+        $this->sweep();
+        $this->assertSame([], $this->rows('monitors'));
+
+        $this->container['lookoutSettings']->saveProject($project, ['footfall' => true]);
+        $this->container['lookoutSettings']->stop('adding', true, $this->now);
+        $this->sweep();
+        $this->assertSame([], $this->rows('monitors'));
+    }
+
+    public function testWithoutFootfallNothingHappens(): void
+    {
+        unset($this->container['footfallSites']);
+        $project = $this->project();
+        $this->sweep();
+        $this->assertSame([], $this->container['lookoutSites']->found($project));
+    }
+
+    private function found(int $project, int $id, string $domain, string $name = 'Site', string $kind = 'web'): void
+    {
+        $this->footfall[] = ['id' => $id, 'project_id' => $project, 'name' => $name, 'domain' => $domain, 'enabled' => 1, 'kind' => $kind];
+    }
+}

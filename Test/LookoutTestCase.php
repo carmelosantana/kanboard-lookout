@@ -135,6 +135,7 @@ abstract class LookoutTestCase extends Base
 
     protected function actAs(int $id): void
     {
+        $this->container['memoryCache']->flush(); // core remembers a role by project, not by user
         $this->container['userSession']->initialize($this->container['userModel']->getById($id));
     }
 

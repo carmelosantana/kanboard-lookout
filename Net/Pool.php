@@ -16,7 +16,7 @@ final class Pool
     public const PER_ADDRESS = 2;
     /** Checks looked up and ready to go, so many monitors on one busy address don't block the others. */
     private const AHEAD = 200;
-    /** Enough for a page's title and the text a check looks for. The rest is never downloaded. */
+    /** Where the text a check looks for has to be. The rest of a page is never downloaded. */
     public const BODY_LIMIT = 65_536;
 
     /** @param ?Closure(): bool $stopped the kill switch, read before every request */
