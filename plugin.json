@@ -1,0 +1,19 @@
+{
+    "name": "Lookout",
+    "description": "Watches your sites and jobs from your own Kanboard, and tells the project when one goes down.",
+    "version": "1.0.0",
+    "author": "Carmelo Santana",
+    "license": "MIT",
+    "homepage": "https://github.com/carmelosantana/kanboard-lookout",
+    "kanboard_version": ">=1.2.47",
+    "php_version": ">=8.4",
+    "requires": [
+        {"plugin": "Harbor", "min_version": "2.10.0", "reason": "The dash kit draws the charts and the page."},
+        {"plugin": "Foreman", "min_version": "1.2.1", "reason": "Runs the checks every minute."}
+    ],
+    "recommends": [
+        {"plugin": "Footfall", "min_version": "1.1.0", "reason": "Its sites are watched without being typed again."},
+        {"plugin": "Vault", "min_version": "2.0.0", "reason": "Keeps the webhook address and request headers."},
+        {"plugin": "McpServer", "min_version": "0.7.0", "reason": "Lets agents add sites and follow incidents."}
+    ]
+}
