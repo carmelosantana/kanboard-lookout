@@ -1,0 +1,453 @@
+<?php
+
+namespace Kanboard\Plugin\Lookout\Test;
+
+use Kanboard\Core\Security\Role;
+use Kanboard\Plugin\Lookout\Model\Monitors;
+
+require_once __DIR__ . '/LookoutTestCase.php';
+
+/** The whole run, from what is due to what is sent. */
+class SweepTest extends LookoutTestCase
+{
+    private const DEAD = ['error' => 'timeout', 'status' => 0, 'ms' => 10_000];
+    private const BROKEN = ['error' => 'status', 'status' => 502];
+
+    public function testTheFirstAnswerStartsTheWatch(): void
+    {
+        $id = $this->site($this->project(), 'shop.example', [], true);
+        $this->sweep(after: 0);
+
+        $monitor = $this->monitor($id);
+        $this->assertSame(['up', 200, 120, null], [$monitor['state'], (int) $monitor['status'], (int) $monitor['ms'], $monitor['error']]);
+        $this->assertSame(self::NOW + 60, (int) $monitor['next_at']);
+        $this->assertSame(1, (int) $this->rows('checks')[0]['ok']);
+        $this->assertSame(['added', 'first_ok'], array_column($this->rows('events'), 'kind'));
+        $this->assertSame([], $this->rows('outbox'));
+    }
+
+    public function testASiteThatNeverWorkedSaysSoWithoutAnIncident(): void
+    {
+        $this->net['typo.example'] = self::DEAD;
+        $id = $this->site($this->project(), 'typo.example', [], true);
+        $this->sweep();
+        $this->sweep();
+
+        $this->assertSame(['new', 'timeout'], [$this->monitor($id)['state'], $this->monitor($id)['error']]);
+        $this->assertSame([], $this->rows('incidents'));
+        $this->assertSame([], $this->rows('outbox'));
+    }
+
+    public function testTwoFailuresTwentySecondsApartMeanDown(): void
+    {
+        $this->net['shop.example'] = self::BROKEN;
+        $id = $this->site($this->project(), 'shop.example');
+        $this->sweep();
+
+        $this->assertSame(['shop.example', 'shop.example'], $this->asked);
+        [$first, $second] = $this->rows('checks');
+        $this->assertSame(20, $second['at'] - $first['at']);
+        $this->assertSame('down', $this->monitor($id)['state']);
+        $incident = $this->rows('incidents')[0];
+        $this->assertSame([$first['at'], $second['at'], 'status', 502], [$incident['started_at'], $incident['confirmed_at'], $incident['error'], (int) $incident['status']]);
+        $this->assertSame([self::NOW, 120], [(int) $incident['good_at'], (int) $incident['good_ms']], 'what was last good is kept for comparison');
+    }
+
+    public function testOneFailureAloneIsNoIncident(): void
+    {
+        $answers = [self::DEAD, []];
+        $this->net['shop.example'] = static function () use (&$answers): array {
+            return array_shift($answers);
+        };
+        $id = $this->site($this->project(), 'shop.example');
+        $this->sweep();
+
+        $this->assertSame('up', $this->monitor($id)['state']);
+        $this->assertSame([], $this->rows('incidents'));
+    }
+
+    public function testAWebRunDoesNotWaitAndTheNextTickChecksAgain(): void
+    {
+        $this->net['shop.example'] = self::DEAD;
+        $id = $this->site($this->project(), 'shop.example');
+        $this->sweep('web');
+        $this->assertSame('again', $this->monitor($id)['state']);
+        $this->assertCount(1, $this->asked);
+
+        $this->sweep('web');
+        $this->assertSame('down', $this->monitor($id)['state']);
+        $this->assertSame(self::NOW + 60, (int) $this->rows('incidents')[0]['started_at'], 'it began at the first failure');
+    }
+
+    public function testOneAlertOneRecoveryAndTheTaskIsLinked(): void
+    {
+        $project = $this->project();
+        $this->container['lookoutSettings']->saveProject($project, ['email' => true]);
+        $this->member($project, $this->login('mia'), Role::PROJECT_MANAGER);
+        $this->member($project, $this->login('viv'), Role::PROJECT_MEMBER);
+        $this->container['userSession']->initialize(['id' => 0, 'username' => '', 'role' => Role::APP_USER]);
+        $id = $this->site($project, 'shop.example | Shop');
+
+        $this->net['shop.example'] = self::BROKEN;
+        $this->sweep();
+        $this->sweep();
+        $this->sweep();
+        $this->assertCount(1, $this->mails);
+        $this->assertSame('mia', $this->mails[0][0], 'managers only');
+        $this->assertStringContainsString('Shop', $this->mails[0][1]);
+        $task = $this->container['taskFinderModel']->getById($this->rows('incidents')[0]['task_id']);
+        $this->assertSame('Shop is down', $task['title']);
+        $this->assertStringContainsString('502', $task['description']);
+
+        $this->net = [];
+        $this->sweep();
+        $this->sweep();
+        $this->assertCount(2, $this->mails);
+        $this->assertSame('up', $this->monitor($id)['state']);
+        $this->assertNotNull($this->rows('incidents')[0]['ended_at']);
+        $comments = $this->container['commentModel']->getAll($task['id']);
+        $this->assertCount(1, $comments);
+        $this->assertStringContainsString('back up', $comments[0]['comment']);
+        $this->assertSame(1, (int) $this->container['taskFinderModel']->getById($task['id'])['is_active'], 'the task stays open');
+        $this->assertSame(1, $this->container['db']->table('tasks')->count());
+    }
+
+    public function testAFailureSoonAfterRecoveryReopensTheSameIncidentAndDoesNotAlertEachTime(): void
+    {
+        $project = $this->project();
+        $this->container['lookoutSettings']->saveProject($project, ['email' => true, 'task' => false]);
+        $this->member($project, $this->login('mia'), Role::PROJECT_MANAGER);
+        $this->site($project, 'shop.example');
+
+        foreach (range(1, 3) as $spell) {
+            $this->net['shop.example'] = self::DEAD;
+            $this->sweep();
+            $this->net = [];
+            $this->sweep();
+        }
+        $this->assertCount(1, $this->rows('incidents'));
+        $this->assertSame(3, (int) $this->rows('incidents')[0]['spells']);
+        $this->assertCount(2, $this->mails, 'down once and back once, however often it flaps');
+
+        $this->net['shop.example'] = self::DEAD;
+        foreach (range(1, 7) as $minute) {
+            $this->sweep();
+        }
+        $this->assertCount(3, $this->mails, 'but an outage that stays is told');
+
+        $this->net = [];
+        $this->sweep();
+        $this->sweep(after: 660);
+        $this->net['shop.example'] = self::DEAD;
+        $this->sweep();
+        $this->assertCount(2, $this->rows('incidents'), 'after ten quiet minutes it is a new incident');
+    }
+
+    public function testStoppedChecksNeverChangeAState(): void
+    {
+        $settings = $this->container['lookoutSettings'];
+        $project = $this->project();
+        $id = $this->site($project, 'shop.example');
+        $this->net['shop.example'] = self::DEAD;
+
+        $settings->stop('checks', true, $this->now);
+        $this->sweep();
+        $this->assertSame([], $this->asked);
+        $this->assertSame('up', $this->monitor($id)['state']);
+        $settings->stop('checks', false, $this->now);
+
+        $settings->saveProject($project, ['stopped' => $this->now]);
+        $this->sweep();
+        $this->assertSame([], $this->asked);
+        $settings->saveProject($project, ['stopped' => 0]);
+
+        $this->sweep();
+        $this->assertSame('down', $this->monitor($id)['state']);
+    }
+
+    public function testAStopDuringARunLeavesTheRestUnchecked(): void
+    {
+        $id = $this->site($this->project(), 'shop.example');
+        $this->net['shop.example'] = null; // the pool stopped before asking
+        $this->sweep();
+
+        $this->assertSame('up', $this->monitor($id)['state']);
+        $this->assertSame([], $this->rows('checks'));
+        $this->assertSame(self::NOW, (int) $this->monitor($id)['next_at'], 'still due');
+    }
+
+    public function testARefusedAddressIsNotDown(): void
+    {
+        $id = $this->site($this->project(), 'shop.example');
+        $this->net['shop.example'] = ['error' => 'private', 'status' => 0, 'ms' => null];
+        $this->sweep();
+
+        $this->assertSame(['up', 'private'], [$this->monitor($id)['state'], $this->monitor($id)['error']]);
+        $this->assertSame('unchecked', Monitors::status($this->monitor($id), $this->now));
+        $this->assertSame([], $this->rows('checks'));
+
+        $this->net['shop.example'] = ['error' => 'private', 'status' => 301, 'hops' => [['status' => 301, 'to' => 'http://localhost/']]];
+        $this->sweep();
+        $this->assertSame('down', $this->monitor($id)['state'], 'a site that sends visitors to a private address is broken');
+    }
+
+    public function testWhenMostAddressesGoSilentAtOnceTheProblemIsOurs(): void
+    {
+        $project = $this->project();
+        $admin = $this->login('ada', Role::APP_ADMIN);
+        foreach (['a', 'b', 'c', 'd'] as $name) {
+            $ids[] = $this->site($project, $name . '.example');
+        }
+        $this->net = ['a.example' => self::DEAD, 'b.example' => self::DEAD, 'c.example' => self::DEAD];
+        $this->sweep();
+        $this->sweep();
+
+        $this->assertSame(['up', 'unchecked'], [$this->monitor($ids[0])['state'], $this->monitor($ids[0])['error']]);
+        $this->assertSame([], $this->rows('incidents'));
+        $this->assertSame([], $this->mails);
+
+        $this->net = [];
+        $this->sweep();
+        $this->sweep();
+        $this->assertSame(['ada'], array_column($this->mails, 0), 'told once, when the network is back');
+    }
+
+    public function testManySitesOnOneServerAreARealOutage(): void
+    {
+        $project = $this->project();
+        foreach (['a', 'b', 'c', 'd'] as $name) {
+            $this->dns[$name . '.example'] = ['93.184.216.34'];
+            $this->net[$name . '.example'] = self::DEAD;
+            $this->site($project, $name . '.example');
+        }
+        $this->site($project, 'other.example');
+        $this->sweep();
+
+        $this->assertCount(4, $this->rows('incidents'));
+    }
+
+    public function testMonitorsOnTheSameAddressShareOneRequest(): void
+    {
+        $one = $this->site($this->project(), 'shop.example');
+        $two = $this->site($this->project('Second'), 'shop.example');
+        $this->sweep();
+
+        $this->assertCount(1, $this->asked);
+        $this->assertSame([self::NOW + 60, self::NOW + 60], [(int) $this->monitor($one)['checked_at'], (int) $this->monitor($two)['checked_at']]);
+    }
+
+    public function testOnlySoManyPerRunAndTheOldestFirst(): void
+    {
+        $this->container['lookoutSettings']->saveLimits(['per_minute' => 2]);
+        $this->container['memoryCache']->flush();
+        $project = $this->project();
+        foreach (['a', 'b', 'c'] as $i => $name) {
+            $this->container['db']->table('lookout_monitors')->eq('id', $this->site($project, $name . '.example'))->update(['next_at' => self::NOW - 10 * $i]);
+        }
+        $this->sweep();
+
+        $this->assertSame(['c.example', 'b.example'], $this->asked);
+    }
+
+    public function testMaintenanceHoldsTheAlertAndSendsItIfTheSiteIsStillDownAfter(): void
+    {
+        $id = $this->site($this->project(), 'shop.example');
+        $this->container['lookoutMonitors']->update($this->monitor($id), ['held_until' => self::NOW + 150]);
+        $this->net['shop.example'] = self::DEAD;
+        $this->sweep();
+        $this->sweep();
+
+        $this->assertSame([], $this->rows('incidents'));
+        $this->assertSame([1, 1], array_map(intval(...), array_column($this->rows('checks'), 'held')));
+
+        $this->sweep();
+        $this->assertCount(1, $this->rows('incidents'));
+        $this->assertSame(['down'], array_column($this->rows('outbox'), 'kind'));
+    }
+
+    public function testAMuteHoldsTheAlertUntilItEnds(): void
+    {
+        $id = $this->site($this->project(), 'shop.example');
+        $this->container['lookoutMonitors']->update($this->monitor($id), ['muted_until' => self::NOW + 150]);
+        $this->net['shop.example'] = self::DEAD;
+        $this->sweep();
+        $this->sweep();
+        $this->assertCount(1, $this->rows('incidents'), 'the incident is on record');
+        $this->assertSame([], $this->rows('outbox'));
+
+        $this->sweep();
+        $this->assertCount(1, $this->rows('outbox'));
+    }
+
+    public function testAPausedMonitorIsLeftAlone(): void
+    {
+        $id = $this->site($this->project(), 'shop.example');
+        $this->container['lookoutMonitors']->update($this->monitor($id), ['paused_at' => $this->now]);
+        $this->sweep();
+        $this->assertSame([], $this->asked);
+    }
+
+    public function testSilenceFromAJobIsDownAndACallBringsItBack(): void
+    {
+        $beats = $this->container['lookoutBeats'];
+        $made = $this->container['lookoutMonitors']->addBeat($this->project(), 'Backup', 3600, 600, $this->now);
+        $this->sweep(after: 90_000);
+        $this->assertSame('new', $this->monitor($made['id'])['state'], 'it never called, so nothing can be missing');
+
+        $this->assertSame('ok', $beats->take($made['token'], $this->now));
+        $this->assertSame('soon', $beats->take($made['token'], $this->now + 5));
+        $this->assertSame('unknown', $beats->take(str_repeat('0', 64), $this->now));
+        $this->keepRunning(4140);
+        $this->assertSame('up', $this->monitor($made['id'])['state']);
+        $this->sweep();
+        $this->assertSame(['down', 'silent'], [$this->monitor($made['id'])['state'], $this->rows('incidents')[0]['error']]);
+
+        $this->assertSame('ok', $beats->take($made['token'], $this->now));
+        $this->assertSame('up', $this->monitor($made['id'])['state']);
+        $this->assertNotNull($this->rows('incidents')[0]['ended_at']);
+    }
+
+    public function testOurOwnSilenceIsNotTheJobs(): void
+    {
+        $made = $this->container['lookoutMonitors']->addBeat($this->project(), 'Backup', 3600, 600, $this->now);
+        $this->sweep();
+        $this->container['lookoutBeats']->take($made['token'], $this->now);
+
+        $this->sweep(after: 90_000); // nothing ran for a day, so the server may have been off
+        $this->assertSame('up', $this->monitor($made['id'])['state']);
+        $this->keepRunning(660);
+        $this->assertSame('down', $this->monitor($made['id'])['state'], 'it gets its grace once');
+    }
+
+    public function testStoppedIntakeIsNeverDown(): void
+    {
+        $settings = $this->container['lookoutSettings'];
+        $made = $this->container['lookoutMonitors']->addBeat($this->project(), 'Backup', 3600, 600, $this->now);
+        $this->container['lookoutBeats']->take($made['token'], $this->now);
+        $settings->stop('beats', true, $this->now);
+        $this->assertSame('stopped', $this->container['lookoutBeats']->take($made['token'], $this->now + 60));
+        $this->keepRunning(5000);
+        $this->assertSame('up', $this->monitor($made['id'])['state']);
+
+        $settings->stop('beats', false, $this->now);
+        $this->sweep();
+        $this->assertSame('up', $this->monitor($made['id'])['state'], 'it gets a full turn after the switch');
+    }
+
+    public function testTheWebhookComesFromTheVaultAndIsTriedAgain(): void
+    {
+        $project = $this->project();
+        $this->container['lookoutSettings']->saveProject($project, ['hook' => 'vault://9/url', 'task' => false]);
+        $this->site($project, 'shop.example | Shop');
+        $this->net['shop.example'] = self::BROKEN;
+        $this->hookWorks = false;
+        $this->sweep();
+        $this->assertCount(1, $this->posts);
+        $this->assertSame('https://hooks.example/9/url', $this->posts[0][0]);
+        $this->assertSame(['down', 'Shop', 'https://shop.example/'], [$this->posts[0][1]['event'], $this->posts[0][1]['monitor']['name'], $this->posts[0][1]['monitor']['url']]);
+
+        $this->hookWorks = true;
+        $this->sweep();
+        $this->sweep();
+        $this->sweep();
+        $this->assertCount(2, $this->posts, 'sent again once, then it is done');
+        $this->assertStringNotContainsString('hooks.example', json_encode([$this->rows('outbox'), $this->rows('events'), $this->rows('incidents')]));
+    }
+
+    public function testAnAlertThatCouldNotGoOutIsDroppedOnceItIsNoLongerTrue(): void
+    {
+        $project = $this->project();
+        $this->container['lookoutSettings']->saveProject($project, ['hook' => 'vault://9/url', 'task' => false]);
+        $this->site($project, 'shop.example');
+        $this->net['shop.example'] = self::BROKEN;
+        $this->hookWorks = false;
+        $this->sweep();
+        $this->net = [];
+        $this->hookWorks = true;
+        $this->sweep();
+        $this->sweep();
+        $this->sweep();
+
+        $this->assertCount(1, $this->posts, 'neither a late "down" nor a "back up" for news nobody got');
+    }
+
+    public function testAlertsStoppedAreRecordedAndTheRestIsOneSummary(): void
+    {
+        $settings = $this->container['lookoutSettings'];
+        $project = $this->project();
+        $settings->stop('alerts', true, $this->now);
+        foreach (['a', 'b', 'c'] as $name) {
+            $this->site($project, $name . '.example');
+            $this->net[$name . '.example'] = self::BROKEN;
+        }
+        $this->sweep();
+        $this->sweep();
+        $this->assertCount(3, $this->rows('incidents'));
+        $this->assertSame(0, $this->container['db']->table('tasks')->count());
+
+        $settings->stop('alerts', false, $this->now);
+        $this->sweep();
+        $this->assertSame(1, $this->container['db']->table('tasks')->count());
+        $this->assertCount(1, array_unique(array_column($this->rows('incidents'), 'task_id')));
+    }
+
+    public function testAFloodEndsInADigest(): void
+    {
+        $this->container['lookoutSettings']->saveLimits(['alerts_hour' => 3]);
+        $this->container['memoryCache']->flush();
+        $project = $this->project();
+        foreach (range(1, 8) as $i) {
+            $this->site($project, "s$i.example");
+            $this->net["s$i.example"] = self::BROKEN;
+        }
+        $this->sweep();
+        $titles = array_column($this->container['db']->table('tasks')->asc('id')->findAll(), 'title');
+        $this->assertCount(3, $titles);
+        $this->assertSame('6 sites are down', $titles[2]);
+    }
+
+    public function testACertificateIsWarnedAboutOnce(): void
+    {
+        $this->site($this->project(), 'shop.example | Shop');
+        $this->net['shop.example'] = ['cert_until' => self::NOW + 13 * 86400];
+        $this->sweep();
+        $this->sweep();
+        $tasks = $this->container['db']->table('tasks')->findAll();
+        $this->assertSame(['The certificate for Shop ends soon'], array_column($tasks, 'title'));
+        $this->assertSame(self::NOW + 13 * 86400, (int) $tasks[0]['date_due']);
+
+        $this->net['shop.example'] = ['cert_until' => self::NOW + 80 * 86400];
+        $this->sweep();
+        $this->assertSame(1, $this->container['db']->table('tasks')->count());
+    }
+
+    public function testNothingFromTheSiteOrTheVaultIsStored(): void
+    {
+        $id = $this->site($this->project(), 'shop.example');
+        $this->container['lookoutMonitors']->edit($this->monitor($id), ['headers' => ['X-Key' => 'vault://7/secret']]);
+        $this->net['shop.example'] = self::BROKEN + ['title' => 'PAGE-TITLE', 'hops' => [['status' => 301, 'to' => 'https://shop.example/session-in-path']]];
+        $this->sweep();
+
+        $all = json_encode(array_map($this->rows(...), ['monitors', 'checks', 'incidents', 'events', 'outbox']));
+        foreach (['PAGE-TITLE', 'session-in-path', 'hooks.example'] as $secret) {
+            $this->assertStringNotContainsString($secret, $all);
+        }
+    }
+
+    public function testAHeaderTheVaultWontGiveIsNotDown(): void
+    {
+        $id = $this->site($this->project(), 'shop.example');
+        $this->container['lookoutMonitors']->edit($this->monitor($id), ['headers' => ['X-Key' => 'vault://7/revoked']]);
+        $this->sweep();
+
+        $this->assertSame([], $this->asked);
+        $this->assertSame(['up', 'headers'], [$this->monitor($id)['state'], $this->monitor($id)['error']]);
+    }
+
+    private function keepRunning(int $seconds): void
+    {
+        for ($until = $this->now + $seconds; $this->now < $until;) {
+            $this->sweep();
+        }
+    }
+}

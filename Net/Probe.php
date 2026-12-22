@@ -141,7 +141,7 @@ final class Probe
         }
     }
 
-    /** @return array{ok: bool, error: ?string, status: int, ms: ?int, cert_until: ?int, hops: list<array{status: int, to: string}>, title?: string} */
+    /** @return array{ok: bool, error: ?string, status: int, ms: ?int, cert_until: ?int, hops: list<array{status: int, to: string}>, ip: ?string, title?: string} */
     public function result(): array
     {
         return [
@@ -151,6 +151,7 @@ final class Probe
             'ms' => $this->target === null ? null : (int) round(1000 * $this->spent),
             'cert_until' => $this->certUntil,
             'hops' => $this->hops,
+            'ip' => $this->target['ip'] ?? null, // to tell our own outage from theirs; never stored
         ] + ($this->title === null ? [] : ['title' => $this->title]);
     }
 

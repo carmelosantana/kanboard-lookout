@@ -1,0 +1,226 @@
+<?php
+
+namespace Kanboard\Plugin\Lookout\Model;
+
+use Kanboard\Core\Base;
+use Throwable;
+
+/**
+ * What is owed to whom. Each run works it out again from the incidents, so a crash, a mute or a channel turned on late
+ * loses nothing, and the outbox makes sure nothing is said twice.
+ */
+final class Alerts extends Base
+{
+    private const TABLE = 'lookout_outbox';
+    public const CERT_DAYS = 14;
+    /** People were told it is back. A reopened incident is news again only if it lasts. */
+    private const SETTLE = 300;
+    private const TRIES = 8;
+
+    public function run(int $now): void
+    {
+        if ($this->lookoutSettings->stoppedAt('alerts') > 0) {
+            return;
+        }
+        $this->queue($now);
+        $this->deliver($now);
+    }
+
+    /** @return list<'task'|'email'|'hook'> the project's channels that are not stopped */
+    public function channels(int $projectId): array
+    {
+        $project = $this->lookoutSettings->project($projectId);
+
+        return array_values(array_filter(['task', 'email', 'hook'], fn (string $c): bool => (bool) $project[$c] && $this->lookoutSettings->stoppedAt($c) === 0));
+    }
+
+    /** Tells the administrators, now that mail can leave again. */
+    public function ourNetworkIsBack(int $since, int $now): void
+    {
+        foreach ($this->db->table('users')->eq('role', 'app-admin')->eq('is_active', 1)->neq('email', '')->findAll() as $admin) {
+            ($this->lookoutMail)($admin, t('Lookout could not check your sites for a while'), '<p>' . htmlspecialchars(t(
+                'Most addresses went silent at once between %s and %s, so the network of this server was the likely cause. Nothing was marked down for it.',
+                $this->helper->dt->datetime($since), $this->helper->dt->datetime($now)
+            )) . '</p>');
+        }
+    }
+
+    private function queue(int $now): void
+    {
+        $quiet = static fn (array $m): bool => $m['paused_at'] !== null || (int) $m['muted_until'] > $now || (int) $m['held_until'] > $now;
+
+        $open = $this->db->table(Incidents::TABLE)->columns('lookout_incidents.id AS incident_id', 'lookout_incidents.spells', 'lookout_monitors.id', 'lookout_monitors.project_id', 'lookout_monitors.state_since', 'lookout_monitors.paused_at', 'lookout_monitors.muted_until', 'lookout_monitors.held_until')
+            ->join(Monitors::TABLE, 'id', 'monitor_id')->isNull('lookout_incidents.ended_at')->findAll();
+        foreach ($open as $m) {
+            if (!$quiet($m) && ((int) $m['spells'] === 1 || $now - (int) $m['state_since'] >= self::SETTLE)) {
+                $this->put($m, 'down', "down:{$m['incident_id']}:{$m['spells']}", $this->channels((int) $m['project_id']), $now, (int) $m['incident_id']);
+            }
+        }
+
+        // Only where the outage itself was told.
+        $over = $this->db->table(Incidents::TABLE)->gte('ended_at', $now - 86400)->findAll();
+        foreach ($over as $i) {
+            $told = $this->db->table(self::TABLE)->eq('about', "down:{$i['id']}:{$i['spells']}")->in('outcome', ['sent', 'digest'])->findAllByColumn('channel');
+            $channels = array_values(array_intersect($told, $this->channels((int) $i['project_id'])));
+            $this->put(['id' => $i['monitor_id'], 'project_id' => $i['project_id']], 'up', "up:{$i['id']}:{$i['spells']}", $channels, $now, (int) $i['id']);
+        }
+
+        $ending = $this->db->table(Monitors::TABLE)->gt('cert_until', $now)->lte('cert_until', $now + self::CERT_DAYS * 86400)->findAll();
+        foreach ($ending as $m) {
+            if (!$quiet($m)) {
+                $this->put($m, 'cert', "cert:{$m['id']}:{$m['cert_until']}", $this->channels((int) $m['project_id']), $now);
+            }
+        }
+    }
+
+    private function put(array $monitor, string $kind, string $about, array $channels, int $now, ?int $incident = null): void
+    {
+        if ($channels === []) {
+            return;
+        }
+        $known = $this->db->table(self::TABLE)->eq('about', $about)->findAllByColumn('channel');
+        foreach (array_diff($channels, $known) as $channel) {
+            $this->db->table(self::TABLE)->insert([
+                'project_id' => $monitor['project_id'], 'monitor_id' => $monitor['id'], 'incident_id' => $incident, 'about' => $about,
+                'kind' => $kind, 'channel' => $channel, 'created_at' => $now, 'due_at' => $now,
+            ]);
+        }
+    }
+
+    private function deliver(int $now): void
+    {
+        $groups = [];
+        foreach ($this->db->table(self::TABLE)->isNull('sent_at')->lte('due_at', $now)->asc('id')->limit(1000)->findAll() as $row) {
+            $row['monitor'] = $this->lookoutMonitors->find((int) $row['monitor_id']);
+            $row['incident'] = $row['incident_id'] === null ? null : $this->lookoutIncidents->find((int) $row['incident_id']);
+            if (!self::stillTrue($row)) {
+                $this->mark([$row], ['sent_at' => $now, 'outcome' => 'late']);
+            } elseif ($this->lookoutSettings->stoppedAt($row['channel']) === 0) {
+                $groups[$row['project_id'] . ' ' . $row['channel']][$row['kind']][] = $row;
+            }
+        }
+        $back = $this->lookoutSettings->backAt('alerts');
+        foreach ($groups as $kinds) {
+            $first = reset($kinds)[0];
+            $left = $this->lookoutSettings->limit('alerts_hour') - $this->sentThisHour((int) $first['project_id'], $first['channel'], $now);
+            foreach ($kinds as $rows) {
+                // What piled up while alerts were stopped is one message, not one each.
+                $old = array_filter($rows, static fn (array $r): bool => $r['incident'] !== null && (int) $r['incident']['confirmed_at'] <= $back);
+                $new = array_udiff($rows, $old, static fn (array $a, array $b): int => $a['id'] <=> $b['id']);
+                $messages = [...(count($old) > 1 ? [array_values($old)] : array_map(static fn (array $r): array => [$r], array_values($old))), ...array_map(static fn (array $r): array => [$r], array_values($new))];
+                if ($left < count($messages)) {
+                    $messages = $left < 1 ? [] : [...array_slice($messages, 0, $left - 1), array_merge(...array_slice($messages, $left - 1))];
+                }
+                $left -= count($messages);
+                foreach ($messages as $message) {
+                    $this->send($message, $now);
+                }
+            }
+        }
+    }
+
+    private static function stillTrue(array $row): bool
+    {
+        $incident = $row['incident'];
+
+        return $row['monitor'] !== null && match ($row['kind']) {
+            'down' => $incident !== null && $incident['ended_at'] === null && $row['about'] === "down:{$incident['id']}:{$incident['spells']}",
+            'up' => $incident !== null && $incident['ended_at'] !== null && $row['about'] === "up:{$incident['id']}:{$incident['spells']}",
+            default => (int) $row['monitor']['cert_until'] === (int) substr((string) strrchr($row['about'], ':'), 1),
+        };
+    }
+
+    /** Messages, not rows: a digest is one. */
+    private function sentThisHour(int $projectId, string $channel, int $now): int
+    {
+        $rows = $this->db->table(self::TABLE)->eq('project_id', $projectId)->eq('channel', $channel)->gt('sent_at', $now - 3600)->in('outcome', ['sent', 'digest'])->findAll();
+        $digests = array_filter($rows, static fn (array $r): bool => $r['outcome'] === 'digest');
+
+        return count($rows) - count($digests) + count(array_unique(array_map(static fn (array $r): string => $r['kind'] . $r['sent_at'], $digests)));
+    }
+
+    private function send(array $rows, int $now): void
+    {
+        // Claimed first, so two runs at once can't both send it. A crash leaves it to be tried again in five minutes.
+        $rows = array_values(array_filter($rows, fn (array $r): bool => $this->db->execute('UPDATE lookout_outbox SET due_at = ? WHERE id = ? AND due_at = ? AND sent_at IS NULL', [$now + 300, $r['id'], $r['due_at']])->rowCount() === 1));
+        if ($rows === []) {
+            return;
+        }
+        try {
+            $sent = match ($rows[0]['channel']) {
+                'task' => $this->toTask($rows),
+                'email' => $this->toEmail($rows),
+                'hook' => $this->toHook($rows),
+            };
+        } catch (Throwable $e) {
+            $this->logger->warning('Lookout: an alert could not be sent by ' . $rows[0]['channel'] . ' (' . get_class($e) . ')');
+            $sent = false;
+        }
+        if ($sent) {
+            $this->mark($rows, ['sent_at' => $now, 'outcome' => count($rows) > 1 ? 'digest' : 'sent']);
+
+            return;
+        }
+        foreach ($rows as $row) {
+            $tries = (int) $row['tries'] + 1;
+            $this->mark([$row], $tries >= self::TRIES ? ['tries' => $tries, 'sent_at' => $now, 'outcome' => 'failed'] : ['tries' => $tries, 'due_at' => $now + min(3600, 30 * 2 ** ($tries - 1)), 'outcome' => 'retry']);
+        }
+    }
+
+    private function mark(array $rows, array $values): void
+    {
+        $this->db->table(self::TABLE)->in('id', array_column($rows, 'id'))->update($values);
+    }
+
+    /** The outage as a task on the board. Kanboard then tells its members the way each of them chose. */
+    private function toTask(array $rows): bool
+    {
+        [$title, $body] = $this->lookoutWords->message($rows);
+        $kind = $rows[0]['kind'];
+        $tasks = [];
+        foreach ($rows as $row) {
+            $task = (int) ($row['incident']['task_id'] ?? 0);
+            $tasks[$task > 0 && $this->taskFinderModel->exists($task) ? $task : 0][] = $row;
+        }
+        foreach ($tasks as $task => $about) {
+            if ($task > 0) {
+                [$title, $body] = $this->lookoutWords->message($about);
+                if (!$this->commentModel->create(['task_id' => $task, 'user_id' => 0, 'comment' => $title . "\n\n" . $body, 'reference' => ''])) {
+                    return false;
+                }
+            } elseif ($kind !== 'up') { // a task someone deleted needs no news of the recovery
+                [$title, $body] = $this->lookoutWords->message($about);
+                $task = $this->taskCreationModel->create(['project_id' => $about[0]['project_id'], 'title' => $title, 'description' => $body, 'color_id' => $kind === 'down' ? 'red' : 'yellow']
+                    + ($kind === 'cert' ? ['date_due' => min(array_map(static fn (array $r): int => (int) $r['monitor']['cert_until'], $about))] : []));
+                if ($task === 0) {
+                    return false;
+                }
+                if ($kind === 'down') {
+                    $this->db->table(Incidents::TABLE)->in('id', array_column($about, 'incident_id'))->update(['task_id' => $task]);
+                }
+            }
+        }
+
+        return true;
+    }
+
+    private function toEmail(array $rows): bool
+    {
+        [$title, $body] = $this->lookoutWords->message($rows);
+        $ids = array_keys($this->projectUserRoleModel->getAllUsersGroupedByRole((int) $rows[0]['project_id'])['project-manager'] ?? []);
+        $sent = false;
+        foreach ($ids === [] ? [] : $this->db->table('users')->in('id', $ids)->eq('is_active', 1)->neq('email', '')->findAll() as $user) {
+            $sent = ($this->lookoutMail)($user, $title, $this->helper->text->markdown($body, true)) || $sent;
+        }
+
+        return $sent;
+    }
+
+    private function toHook(array $rows): bool
+    {
+        $project = (int) $rows[0]['project_id'];
+        $url = $this->container['vaultSecrets']->read('Lookout', $this->lookoutSettings->project($project)['hook'], 'project:' . $project)->reveal();
+
+        return ($this->lookoutPost)($url, $this->lookoutWords->payload($rows, (string) parse_url($url, PHP_URL_HOST)));
+    }
+}

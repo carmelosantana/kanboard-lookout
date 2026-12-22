@@ -26,21 +26,22 @@ function create_tables(PDO $pdo, string $id, string $end = ''): void
         'lookout_monitors' => "id $id, $project, kind VARCHAR(8) NOT NULL, name VARCHAR(80) NOT NULL, url TEXT NOT NULL, host VARCHAR(253) NOT NULL,
             options TEXT NOT NULL, every_s INTEGER NOT NULL, grace_s INTEGER NOT NULL DEFAULT 0, source VARCHAR(8) NOT NULL, source_id INTEGER NULL,
             added_by INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, state VARCHAR(10) NOT NULL, state_since INTEGER NOT NULL,
-            armed INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL, checked_at INTEGER NULL, good_at INTEGER NULL, good_ms INTEGER NULL,
-            ms INTEGER NULL, status INTEGER NULL, error VARCHAR(16) NULL, cert_until INTEGER NULL, cert_told INTEGER NULL,
+            next_at INTEGER NOT NULL, checked_at INTEGER NULL, good_at INTEGER NULL, good_ms INTEGER NULL,
+            ms INTEGER NULL, status INTEGER NULL, error VARCHAR(16) NULL, cert_until INTEGER NULL,
             paused_at INTEGER NULL, paused_by INTEGER NULL, paused_why VARCHAR(16) NULL, muted_until INTEGER NULL, muted_by INTEGER NULL,
-            held_from INTEGER NULL, held_until INTEGER NULL, held_by INTEGER NULL, beat_hash CHAR(64) NULL, beat_at INTEGER NULL" . $owned('project_id', 'projects'),
-        'lookout_checks' => "id $id, $monitor, at INTEGER NOT NULL, ok INTEGER NOT NULL, ms INTEGER NULL, status INTEGER NULL, error VARCHAR(16) NULL" . $owned('monitor_id', 'lookout_monitors'),
+            held_until INTEGER NULL, held_by INTEGER NULL, beat_hash CHAR(64) NULL, beat_at INTEGER NULL" . $owned('project_id', 'projects'),
+        'lookout_checks' => "id $id, $monitor, at INTEGER NOT NULL, ok INTEGER NOT NULL, held INTEGER NOT NULL DEFAULT 0, ms INTEGER NULL, status INTEGER NULL, error VARCHAR(16) NULL" . $owned('monitor_id', 'lookout_monitors'),
         'lookout_hours' => "$monitor, hour INTEGER NOT NULL, $time, PRIMARY KEY (monitor_id, hour)" . $owned('monitor_id', 'lookout_monitors'),
         'lookout_days' => "$monitor, day INTEGER NOT NULL, $time, PRIMARY KEY (monitor_id, day)" . $owned('monitor_id', 'lookout_monitors'),
         'lookout_incidents' => "id $id, $project, $monitor, started_at INTEGER NOT NULL, confirmed_at INTEGER NOT NULL, ended_at INTEGER NULL,
             error VARCHAR(16) NULL, status INTEGER NULL, good_at INTEGER NULL, good_ms INTEGER NULL, taken_by INTEGER NULL, taken_at INTEGER NULL,
-            task_id INTEGER NULL, told_at INTEGER NULL, spells INTEGER NOT NULL DEFAULT 1" . $owned('project_id', 'projects') . $owned('monitor_id', 'lookout_monitors'),
+            task_id INTEGER NULL, spells INTEGER NOT NULL DEFAULT 1" . $owned('project_id', 'projects') . $owned('monitor_id', 'lookout_monitors'),
         'lookout_events' => "id $id, $project, monitor_id INTEGER NULL, incident_id INTEGER NULL, at INTEGER NOT NULL, kind VARCHAR(16) NOT NULL,
             user_id INTEGER NOT NULL DEFAULT 0, body TEXT NOT NULL" . $owned('project_id', 'projects'),
-        'lookout_outbox' => "id $id, $project, incident_id INTEGER NOT NULL, spell INTEGER NOT NULL, kind VARCHAR(8) NOT NULL, channel VARCHAR(8) NOT NULL,
-            created_at INTEGER NOT NULL, due_at INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0, sent_at INTEGER NULL, problem VARCHAR(16) NULL,
-            UNIQUE (incident_id, spell, kind, channel)" . $owned('project_id', 'projects'),
+        // `about` names the news once, as in "down:12:1", so nothing can be sent twice on a channel.
+        'lookout_outbox' => "id $id, $project, $monitor, incident_id INTEGER NULL, about VARCHAR(48) NOT NULL, kind VARCHAR(8) NOT NULL, channel VARCHAR(8) NOT NULL,
+            created_at INTEGER NOT NULL, due_at INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0, sent_at INTEGER NULL, outcome VARCHAR(16) NULL,
+            UNIQUE (about, channel)" . $owned('project_id', 'projects') . $owned('monitor_id', 'lookout_monitors'),
         'lookout_projects' => ($end === '' ? 'project_id INTEGER NOT NULL PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE' : 'project_id INTEGER NOT NULL PRIMARY KEY')
             . ', settings TEXT NOT NULL' . $owned('project_id', 'projects'),
     ];
@@ -63,5 +64,6 @@ function indexes(): array
         'lookout_events_project' => ['lookout_events', 'project_id, id'],
         'lookout_events_incident' => ['lookout_events', 'incident_id'],
         'lookout_outbox_due' => ['lookout_outbox', 'sent_at, due_at'],
+        'lookout_outbox_project' => ['lookout_outbox', 'project_id, channel, sent_at'],
     ];
 }
