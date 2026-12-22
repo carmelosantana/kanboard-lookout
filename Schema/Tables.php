@@ -1,0 +1,67 @@
+<?php
+
+namespace Kanboard\Plugin\Lookout\Schema;
+
+use PDO;
+
+/**
+ * The tables, once for all three databases. Every statement can run twice, because two first requests can both start
+ * at version zero.
+ *
+ * @param string $id the type of a generated key
+ * @param string $end what follows the closing bracket
+ */
+function create_tables(PDO $pdo, string $id, string $end = ''): void
+{
+    $project = 'project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE';
+    $monitor = 'monitor_id INTEGER NOT NULL REFERENCES lookout_monitors(id) ON DELETE CASCADE';
+    if ($end !== '') { // MySQL reads REFERENCES beside a column and ignores it
+        $project = 'project_id INTEGER NOT NULL';
+        $monitor = 'monitor_id INTEGER NOT NULL';
+    }
+    $owned = static fn (string $column, string $table): string => $end === '' ? '' : ", FOREIGN KEY ($column) REFERENCES $table(id) ON DELETE CASCADE";
+    $time = 'up_s INTEGER NOT NULL DEFAULT 0, down_s INTEGER NOT NULL DEFAULT 0, held_s INTEGER NOT NULL DEFAULT 0, checks INTEGER NOT NULL DEFAULT 0, ms_mid INTEGER NULL, ms_high INTEGER NULL';
+
+    $tables = [
+        'lookout_monitors' => "id $id, $project, kind VARCHAR(8) NOT NULL, name VARCHAR(80) NOT NULL, url TEXT NOT NULL, host VARCHAR(253) NOT NULL,
+            options TEXT NOT NULL, every_s INTEGER NOT NULL, grace_s INTEGER NOT NULL DEFAULT 0, source VARCHAR(8) NOT NULL, source_id INTEGER NULL,
+            added_by INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, state VARCHAR(10) NOT NULL, state_since INTEGER NOT NULL,
+            armed INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL, checked_at INTEGER NULL, good_at INTEGER NULL, good_ms INTEGER NULL,
+            ms INTEGER NULL, status INTEGER NULL, error VARCHAR(16) NULL, cert_until INTEGER NULL, cert_told INTEGER NULL,
+            paused_at INTEGER NULL, paused_by INTEGER NULL, paused_why VARCHAR(16) NULL, muted_until INTEGER NULL, muted_by INTEGER NULL,
+            held_from INTEGER NULL, held_until INTEGER NULL, held_by INTEGER NULL, beat_hash CHAR(64) NULL, beat_at INTEGER NULL" . $owned('project_id', 'projects'),
+        'lookout_checks' => "id $id, $monitor, at INTEGER NOT NULL, ok INTEGER NOT NULL, ms INTEGER NULL, status INTEGER NULL, error VARCHAR(16) NULL" . $owned('monitor_id', 'lookout_monitors'),
+        'lookout_hours' => "$monitor, hour INTEGER NOT NULL, $time, PRIMARY KEY (monitor_id, hour)" . $owned('monitor_id', 'lookout_monitors'),
+        'lookout_days' => "$monitor, day INTEGER NOT NULL, $time, PRIMARY KEY (monitor_id, day)" . $owned('monitor_id', 'lookout_monitors'),
+        'lookout_incidents' => "id $id, $project, $monitor, started_at INTEGER NOT NULL, confirmed_at INTEGER NOT NULL, ended_at INTEGER NULL,
+            error VARCHAR(16) NULL, status INTEGER NULL, good_at INTEGER NULL, good_ms INTEGER NULL, taken_by INTEGER NULL, taken_at INTEGER NULL,
+            task_id INTEGER NULL, told_at INTEGER NULL, spells INTEGER NOT NULL DEFAULT 1" . $owned('project_id', 'projects') . $owned('monitor_id', 'lookout_monitors'),
+        'lookout_events' => "id $id, $project, monitor_id INTEGER NULL, incident_id INTEGER NULL, at INTEGER NOT NULL, kind VARCHAR(16) NOT NULL,
+            user_id INTEGER NOT NULL DEFAULT 0, body TEXT NOT NULL" . $owned('project_id', 'projects'),
+        'lookout_outbox' => "id $id, $project, incident_id INTEGER NOT NULL, spell INTEGER NOT NULL, kind VARCHAR(8) NOT NULL, channel VARCHAR(8) NOT NULL,
+            created_at INTEGER NOT NULL, due_at INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0, sent_at INTEGER NULL, problem VARCHAR(16) NULL,
+            UNIQUE (incident_id, spell, kind, channel)" . $owned('project_id', 'projects'),
+        'lookout_projects' => ($end === '' ? 'project_id INTEGER NOT NULL PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE' : 'project_id INTEGER NOT NULL PRIMARY KEY')
+            . ', settings TEXT NOT NULL' . $owned('project_id', 'projects'),
+    ];
+    foreach ($tables as $name => $columns) {
+        $pdo->exec("CREATE TABLE IF NOT EXISTS $name ($columns)$end");
+    }
+}
+
+/** Index name => table and columns. @return array<string, array{string, string}> */
+function indexes(): array
+{
+    return [
+        'lookout_monitors_project' => ['lookout_monitors', 'project_id'],
+        'lookout_monitors_due' => ['lookout_monitors', 'next_at'],
+        'lookout_monitors_beat' => ['lookout_monitors', 'beat_hash'],
+        'lookout_checks_time' => ['lookout_checks', 'monitor_id, at'],
+        'lookout_checks_at' => ['lookout_checks', 'at'],
+        'lookout_incidents_project' => ['lookout_incidents', 'project_id, ended_at'],
+        'lookout_incidents_monitor' => ['lookout_incidents', 'monitor_id, started_at'],
+        'lookout_events_project' => ['lookout_events', 'project_id, id'],
+        'lookout_events_incident' => ['lookout_events', 'incident_id'],
+        'lookout_outbox_due' => ['lookout_outbox', 'sent_at, due_at'],
+    ];
+}
