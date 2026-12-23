@@ -48,6 +48,9 @@ final class Judge
     {
         $addresses = [];
         foreach ($results as $result) {
+            if (in_array($result['error'], self::REFUSED, true)) {
+                continue; // nobody was asked
+            }
             $addresses[$result['ip'] ?? ''] = ($addresses[$result['ip'] ?? ''] ?? true) && self::silent($result['error']);
         }
 

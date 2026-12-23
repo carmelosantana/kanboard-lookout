@@ -20,7 +20,8 @@ final class LookoutAdminController extends BaseController
         $this->response->html($this->helper->layout->config('Lookout:admin/index', [
             'title' => t('Settings') . ' &gt; Lookout', 'errors' => $errors, 'limits' => $limits,
             'stops' => array_combine(Settings::SWITCHES, array_map($settings->stoppedAt(...), Settings::SWITCHES)),
-            'ranges' => $values['ranges'] ?? implode("\n", $settings->savedRanges()), 'own' => $values['own'] ?? implode("\n", $settings->ownAddresses()), 'agents' => $settings->agentsMayPause(),
+            'ranges' => $values['ranges'] ?? implode("\n", $settings->savedRanges()), 'own' => $values['own'] ?? implode("\n", $settings->ownAddresses()),
+            'witnesses' => $values['witnesses'] ?? implode("\n", $settings->witnesses()), 'agents' => $settings->agentsMayPause(),
             'engine' => $this->lookoutOverview->engine($this->now()), 'now' => $this->now(), 'mail' => $this->lookoutOutside->mailWorks(),
             'counts' => ['monitors' => $this->db->table('lookout_monitors')->count(), 'open' => $this->db->table('lookout_incidents')->isNull('ended_at')->count(), 'waiting' => $this->db->table('lookout_outbox')->isNull('sent_at')->count()],
             'projects' => $this->projects(),
@@ -31,11 +32,13 @@ final class LookoutAdminController extends BaseController
     {
         $this->posted();
         $values = $this->request->getRawFormValues();
-        $lists = array_map(static fn (string $name): string => is_string($values[$name] ?? null) ? $values[$name] : '', ['ranges', 'own']);
-        $wrong = $this->lookoutSettings->saveAddresses(...$lists);
+        $lists = [];
+        foreach (['ranges', 'own', 'witnesses'] as $name) {
+            $lists[$name] = is_string($values[$name] ?? null) ? $values[$name] : '';
+        }
+        $wrong = $this->lookoutSettings->saveLists($lists);
         if ($wrong !== null) {
-            $what = mb_substr($wrong[1], 0, 60);
-            $this->index([$wrong[0] => $wrong[0] === 'own' ? e('%s is not an IP address.', $what) : e('%s is not a private range. Write it like 10.1.0.0/16.', $what)], array_combine(['ranges', 'own'], $lists) + $values);
+            $this->index($wrong, $lists + $values);
 
             return;
         }

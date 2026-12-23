@@ -184,14 +184,14 @@ class MonitorsTest extends LookoutTestCase
         $settings->saveProject($project, ['email' => '1', 'unknown' => 'x']);
         $settings->saveProject($project, ['footfall' => '0']);
 
-        $this->assertSame(['footfall' => false, 'task' => true, 'email' => true, 'hook' => '', 'hook_by' => 0, 'stopped' => 0, 'left' => [], 'refused' => []], $settings->project($project));
+        $this->assertSame(['footfall' => false, 'task' => true, 'email' => true, 'hook' => '', 'hook_by' => 0, 'stopped' => 0, 'silent' => 0, 'left' => [], 'refused' => []], $settings->project($project));
     }
 
     public function testOnlyPrivateRangesCanBeOpened(): void
     {
         $settings = $this->container['lookoutSettings'];
-        $this->assertSame(['ranges', '8.8.8.0/24'], $settings->saveAddresses('10.1.0.0/16, 8.8.8.0/24', ''));
-        $this->assertNull($settings->saveAddresses("10.1.0.0/16\n192.168.4.0/24", ''));
+        $this->assertSame(['ranges'], array_keys($settings->saveLists(['ranges' => '10.1.0.0/16, 8.8.8.0/24'])));
+        $this->assertNull($settings->saveLists(['ranges' => "10.1.0.0/16\n192.168.4.0/24"]));
         $this->container['memoryCache']->flush();
         $this->assertSame(['10.1.0.0/16', '192.168.4.0/24'], $settings->ranges());
 

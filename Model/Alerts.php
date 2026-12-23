@@ -3,6 +3,7 @@
 namespace Kanboard\Plugin\Lookout\Model;
 
 use Kanboard\Core\Base;
+use Kanboard\Core\Security\Role;
 use Throwable;
 
 /**
@@ -71,8 +72,13 @@ final class Alerts extends Base
                 return;
             }
             $this->lookoutSettings->keep('ours_told', (int) $admin['id']);
+            // Mailing the ones before took time, in which someone may have lost the role.
+            $admin = $this->reader((int) $admin['id']);
+            if ($admin === null || $admin['role'] !== Role::APP_ADMIN) {
+                continue;
+            }
             ($this->lookoutMail)($admin, e('Lookout could not check your sites for a while'), '<p>' . htmlspecialchars(e(
-                'Most addresses went silent at once between %s and %s, so the network of this server was the likely cause. Nothing was marked down for it.',
+                'None of the sites that show whether the internet works answered between %s and %s, so this server\'s own network was the cause. Nothing was marked down for it.',
                 $this->helper->dt->datetime($since), $this->helper->dt->datetime($until)
             )) . '</p>');
         }
@@ -270,15 +276,10 @@ final class Alerts extends Base
         $tasks = [];
         foreach ($rows as $row) {
             $task = (int) ($row['incident']['task_id'] ?? 0);
-            if ($task > 0 && (int) $this->taskFinderModel->getProjectId($task) !== (int) $row['project_id']) {
-                // Deleted, or moved to a project whose members have no business with this one's news.
-                $this->db->table(Incidents::TABLE)->eq('id', $row['incident_id'])->update(['task_id' => null]);
-                $task = 0;
-            }
-            $tasks[$task][] = $row;
+            $tasks[$this->isHome($task, [$row]) ? $task : 0][] = $row;
         }
         foreach ($tasks as $task => $about) {
-            if ($task > 0) {
+            if ($task > 0 && $this->isHome($task, $about)) { // looked up again, because each comment may send mail first
                 [$title, $body] = $this->lookoutWords->message($about);
                 if (!$this->commentModel->create(['task_id' => $task, 'user_id' => 0, 'comment' => $title . "\n\n" . $body, 'reference' => ''])) {
                     return false;
@@ -299,6 +300,25 @@ final class Alerts extends Base
         return true;
     }
 
+    /** Whether the task is still in the project. One that was deleted, or moved to people who have no business with this news, is let go. */
+    private function isHome(int $task, array $rows): bool
+    {
+        if ($task > 0 && (int) $this->taskFinderModel->getProjectId($task) === (int) $rows[0]['project_id']) {
+            return true;
+        }
+        if ($task > 0) {
+            $this->db->table(Incidents::TABLE)->in('id', array_column($rows, 'incident_id'))->update(['task_id' => null]);
+        }
+
+        return false;
+    }
+
+    /** Somebody who can get mail right now. */
+    private function reader(int $id): ?array
+    {
+        return $this->db->table('users')->eq('id', $id)->eq('is_active', 1)->neq('email', '')->findOne() ?: null;
+    }
+
     /** @return ?bool null when some managers still have to hear it. The rows remember who did. */
     private function toEmail(array $rows, int $deadline): ?bool
     {
@@ -306,12 +326,15 @@ final class Alerts extends Base
         $ids = array_keys($this->projectUserRoleModel->getAllUsersGroupedByRole((int) $rows[0]['project_id'])['project-manager'] ?? []);
         $told = array_values(array_intersect(...array_map(static fn (array $r): array => (array) json_decode((string) $r['told'], true), [$rows[0], ...$rows])));
         $sent = $told !== [];
-        foreach ($ids === [] ? [] : $this->db->table('users')->in('id', $ids)->eq('is_active', 1)->neq('email', '')->asc('id')->findAll() as $user) {
-            if (in_array((int) $user['id'], $told, true)) {
-                continue;
-            }
+        sort($ids);
+        foreach (array_diff($ids, $told) as $id) {
             if ($this->time($deadline) === 0 || !array_all($rows, fn (array $r): bool => $this->mayTell($r))) {
                 return null;
+            }
+            // Mailing the ones before took time, in which someone may have left.
+            $user = $this->reader((int) $id);
+            if ($user === null || $this->projectUserRoleModel->getUserRole((int) $rows[0]['project_id'], $id) !== Role::PROJECT_MANAGER) {
+                continue;
             }
             if (($this->lookoutMail)($user, $title, $this->helper->text->markdown($body, true))) {
                 $sent = true;

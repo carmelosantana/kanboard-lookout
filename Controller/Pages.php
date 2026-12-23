@@ -18,7 +18,7 @@ trait Pages
         $page = $params + [
             'project' => $project, 'title' => $title, 'tab' => $tab, 'now' => $now, 'pid' => $id,
             'engine' => $this->lookoutOverview->engine($now), 'stopped' => $this->lookoutOverview->stopped($id),
-            'quiet' => $this->lookoutSettings->stoppedAt('alerts'), 'ours' => $this->lookoutSettings->kept('ours_since'),
+            'quiet' => $this->lookoutSettings->stoppedAt('alerts'), 'ours' => $this->lookoutSettings->silentSince($id),
             'open' => $this->db->table('lookout_incidents')->eq('project_id', $id)->isNull('ended_at')->count(),
             'hasFootfall' => isset($this->container['footfallSites']),
             'manage' => $this->lookoutAccess->may('create', $id), 'work' => $this->lookoutAccess->may('take', $id),

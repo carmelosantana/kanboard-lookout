@@ -68,6 +68,19 @@ final class AdminTest extends PagesTestCase
         $this->assertSame(['ok', 'blocked', 'blocked', 'ok'], array_map($why, ['https://203.0.114.7/', 'https://203.0.114.7:8443/', 'http://10.1.0.1/', 'http://10.1.0.2/']));
     }
 
+    public function testWitnessesAreFullPublicAddresses(): void
+    {
+        $settings = $this->container['lookoutSettings'];
+        foreach (['ftp://one.test' => 'ftp://one.test is not a web address.', 'http://10.1.0.1/' => 'http://10.1.0.1/ is not a web address.', "a.test\nb.test\nc.test\nd.test\ne.test\nf.test" => 'Five are enough.'] as $typed => $said) {
+            $html = $this->post('LookoutAdminController', 'save', $this->form(['witnesses' => $typed]));
+            $this->assertStringContainsString($said, $html);
+            $this->assertStringContainsString($typed . '</textarea>', $html);
+            $this->assertSame([], $settings->witnesses());
+        }
+        $this->post('LookoutAdminController', 'save', $this->form(['witnesses' => "one.test\nhttp://two.test/ok"]));
+        $this->assertSame(['https://one.test', 'http://two.test/ok'], $settings->witnesses());
+    }
+
     public function testOneProjectCanBeStopped(): void
     {
         $this->site($this->project, 'shop.example');

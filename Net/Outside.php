@@ -17,8 +17,8 @@ final class Outside extends Base
         $open = $settings->ranges() !== [];
         $guard = $this->lookoutGuard;
         $stopped = static fn (): bool => $settings->stoppedAt('checks') > 0 || ($open && $settings->stoppedAt('private') > 0);
-        // One request can serve several projects. It goes out while any of them still wants it.
-        $skip = static fn (string $key): bool => array_filter($specs[$key]['projects'], $settings->mayCheck(...)) === [];
+        // One request can serve several projects. It goes out while any of them still wants it. A witness has none.
+        $skip = static fn (string $key): bool => $specs[$key]['projects'] !== [] && array_filter($specs[$key]['projects'], $settings->mayCheck(...)) === [];
         $this->lookoutResolver->begin((float) $deadline, AddressGuard::names(array_column($specs, 'url')));
         try {
             return (new Pool($stopped, $skip))->run(array_map(static fn (array $spec): Probe => new Probe($spec, $guard), $specs), (float) $deadline);

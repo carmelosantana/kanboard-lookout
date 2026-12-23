@@ -37,7 +37,8 @@ an optional name: `shop.example | Shop`. An address without `http://` or `https:
   come. The address is shown once.
 - **Certificates** that end within 14 days raise one alert.
 - A site that never worked raises no alert. It is more likely a typing mistake than an outage.
-- When most addresses go silent at the same moment, Lookout suspects its own connection and holds the alerts back.
+- When most of a project's sites go silent at the same moment, Lookout suspects its own connection and holds the alerts
+  back. See **Sites that show whether the internet works** below.
 - **Quiet** mutes alerts for a while, or sets a maintenance window that is left out of the uptime.
 
 Uptime is counted in seconds. Time nobody checked is left out and shown apart, as **Time checked**.
@@ -80,6 +81,11 @@ project, set how much is kept, and open private address ranges. All private rang
 closed are loopback, the server's own private addresses, cloud metadata addresses and every port except 80, 443, 8080
 and 8443. A website that shares the server's public address can be watched on ports 80 and 443. Lookout can't
 see an address that belongs to your router or the Docker host, so add those under **More addresses of this server**.
+
+When this server loses its own network, every site looks silent. Name two or three big sites from different companies
+under **Sites that show whether the internet works**. Lookout asks them only when a site goes silent. If none answers,
+nothing is marked down in any project, and administrators get a mail once the network is back. The list starts empty.
+Without it each project is judged by its own sites, and it takes at least three on different addresses to tell.
 
 ## API
 

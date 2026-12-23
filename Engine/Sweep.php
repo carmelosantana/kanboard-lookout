@@ -11,7 +11,8 @@ final class Sweep extends Base
 {
     /** Longer than this without a run, and the server may have been off. */
     private const GAP = 180;
-    private const WITNESSES = 5;
+    /** How many more of a project's sites are asked when too few were due to tell. */
+    private const MORE = 5;
     /** Seconds of a run kept for the alerts: a fifth of it, within these. */
     private const FOR_ALERTS = [3, 10];
 
@@ -55,7 +56,7 @@ final class Sweep extends Base
         $ours = $this->ours($monitors, $round, $deadline);
         $again = [];
         foreach ($monitors as $i => $monitor) {
-            if (isset($round[$i]) && $this->record($monitor, $round[$i], $ours) === 'again') {
+            if (isset($round[$i]) && $this->record($monitor, $round[$i], $ours[(int) $monitor['project_id']] ?? false) === 'again') {
                 $again[] = (int) $monitor['id'];
             }
         }
@@ -124,33 +125,71 @@ final class Sweep extends Base
         return $results;
     }
 
-    /** Whether the silence is ours. When too few sites were due to tell, a few others are asked as witnesses. */
-    private function ours(array $monitors, array $round, int $deadline): bool
+    /**
+     * Whether silence is our own network's. The administrator's witnesses decide it for everyone. Without them each
+     * project is judged by its own sites alone, so nobody's sites can hide somebody else's outage.
+     *
+     * @return array<int, bool> by project
+     */
+    private function ours(array $monitors, array $round, int $deadline): array
     {
-        $silent = array_filter($round, static fn (array $r): bool => Judge::silent($r['error']));
-        $since = $this->lookoutSettings->kept('ours_since');
-        if ($silent === []) {
-            if ($since > 0 && array_filter(array_column($round, 'ok')) !== []) {
-                $this->isBack($since);
+        $ours = $evidence = $hosts = [];
+        $fresh = false;
+        foreach ($round as $i => $result) {
+            $project = (int) $monitors[$i]['project_id'];
+            $silent = Judge::silent($result['error']);
+            $ours[$project] = ($ours[$project] ?? false) || $silent;
+            $fresh = $fresh || ($silent && in_array($monitors[$i]['state'], ['up', 'again'], true));
+            $hosts[$project][] = $monitors[$i]['host'];
+            if ($monitors[$i]['state'] === 'up') {
+                $evidence[$project][] = $result;
             }
+        }
 
-            return false;
-        }
-        $evidence = array_values(array_filter($round, static fn (int $i): bool => $monitors[$i]['state'] === 'up', ARRAY_FILTER_USE_KEY));
-        if (count(array_unique(array_column($evidence, 'ip'))) < 3) {
-            $others = $this->db->table(Monitors::TABLE)->eq('kind', 'web')->eq('state', 'up')->isNull('paused_at')->isNull('error')
-                ->notIn('host', array_values(array_unique(array_column($monitors, 'host'))))->desc('checked_at')->limit(self::WITNESSES)->findAll();
-            $evidence = [...$evidence, ...array_values($this->ask($others, $deadline))];
-        }
-        $ours = Judge::ours($evidence);
-        if ($ours && $since === 0) {
+        $since = $this->lookoutSettings->kept('ours_since');
+        $works = $fresh || $since > 0 ? $this->networkWorks($deadline) : null;
+        if ($works === false && $since === 0) {
             $this->lookoutSettings->keep('ours_since', $this->now());
-            $this->logger->warning('Lookout: most addresses went silent at once, so nothing is marked down until our own network answers.');
-        } elseif (!$ours && $since > 0) {
+            $this->logger->warning('Lookout: no witness answers, so nothing is marked down until our own network does.');
+        } elseif ($since > 0 && ($works === true || $this->lookoutSettings->witnesses() === [])) {
             $this->isBack($since);
+        }
+        if ($works !== null) {
+            $ours = array_map(static fn (bool $silent): bool => $silent && !$works, $ours);
+        } else {
+            $more = [];
+            foreach (array_keys(array_filter($ours)) as $project) {
+                if (count(array_unique(array_column($evidence[$project] ?? [], 'ip'))) < 3) {
+                    array_push($more, ...$this->db->table(Monitors::TABLE)->eq('project_id', $project)->eq('kind', 'web')->eq('state', 'up')->isNull('paused_at')->isNull('error')
+                        ->notIn('host', array_values(array_unique($hosts[$project])))->desc('checked_at')->limit(self::MORE)->findAll());
+                }
+            }
+            foreach ($this->ask($more, $deadline) as $i => $result) {
+                $evidence[(int) $more[$i]['project_id']][] = $result;
+            }
+            foreach (array_keys(array_filter($ours)) as $project) {
+                $ours[$project] = Judge::ours($evidence[$project] ?? []);
+            }
+        }
+        foreach ($ours as $project => $silent) {
+            // While the witnesses decide, their word is kept for the whole server and not for each project.
+            $silent = $silent && $works === null;
+            $was = $this->lookoutSettings->project($project)['silent'] > 0;
+            if ($silent !== $was) {
+                $this->lookoutSettings->saveProject($project, ['silent' => $silent ? $this->now() : 0]);
+            }
         }
 
         return $ours;
+    }
+
+    /** Asks the administrator's witnesses. One answer of any kind is proof. Null when none could be asked. */
+    private function networkWorks(int $deadline): ?bool
+    {
+        $specs = array_map(static fn (string $url): array => ['url' => $url, 'projects' => []] + Monitors::options(['options' => '{}']), $this->lookoutSettings->witnesses());
+        $answers = array_filter($specs === [] ? [] : ($this->lookoutAsk)($specs, $deadline), static fn (array $a): bool => !Judge::refused($a));
+
+        return $answers === [] ? null : array_any($answers, static fn (array $a): bool => !Judge::silent($a['error']));
     }
 
     /** The next alerts tell the administrators. */

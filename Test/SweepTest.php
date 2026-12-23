@@ -3,6 +3,7 @@
 namespace Kanboard\Plugin\Lookout\Test;
 
 use Kanboard\Core\Security\Role;
+use Kanboard\Model\CommentModel;
 use Kanboard\Plugin\Lookout\Model\Monitors;
 use PHPUnit\Framework\Attributes\DataProvider;
 
@@ -192,25 +193,96 @@ class SweepTest extends LookoutTestCase
         $this->assertSame('down', $this->monitor($id)['state'], 'a site that sends visitors to a private address is broken');
     }
 
-    public function testWhenMostAddressesGoSilentAtOnceTheProblemIsOurs(): void
+    public function testWhenMostSitesOfAProjectGoSilentAtOnceTheProblemIsOurs(): void
     {
         $project = $this->project();
-        $admin = $this->login('ada', Role::APP_ADMIN);
+        $this->login('ada', Role::APP_ADMIN);
         foreach (['a', 'b', 'c', 'd'] as $name) {
             $ids[] = $this->site($project, $name . '.example');
         }
         $this->net = ['a.example' => self::DEAD, 'b.example' => self::DEAD, 'c.example' => self::DEAD];
         $this->sweep();
+        $since = $this->now;
         $this->sweep();
 
         $this->assertSame(['up', 'unchecked'], [$this->monitor($ids[0])['state'], $this->monitor($ids[0])['error']]);
         $this->assertSame([], $this->rows('incidents'));
-        $this->assertSame([], $this->mails);
+        $settings = $this->container['lookoutSettings'];
+        $this->assertSame([$since, 0], [$settings->silentSince($project), $settings->silentSince($this->project('Second'))]);
+
+        $this->net = [];
+        $this->sweep();
+        $this->assertSame(0, $settings->silentSince($project));
+        $this->assertSame([], $this->mails, 'one project\'s sites say too little to write to the administrators');
+    }
+
+    public function testOneProjectsSilentSitesHideNobodyElsesOutage(): void
+    {
+        $theirs = $this->project();
+        foreach (['a', 'b', 'c'] as $name) {
+            $this->site($theirs, $name . '.example');
+            $this->net[$name . '.example'] = self::DEAD;
+        }
+        $mine = $this->project('Second');
+        $id = $this->site($mine, 'shop.example');
+        $this->net['shop.example'] = self::DEAD;
+        $this->site($this->project('Third'), 'fine.example');
+        $this->sweep();
+
+        $this->assertSame('down', $this->monitor($id)['state']);
+        $this->assertSame([$mine], array_map('intval', array_column($this->rows('incidents'), 'project_id')));
+        $this->assertSame(0, $this->container['lookoutSettings']->silentSince($mine));
+    }
+
+    public function testTheAdministratorsWitnessesDecideForEveryone(): void
+    {
+        $this->login('ada', Role::APP_ADMIN);
+        $settings = $this->container['lookoutSettings'];
+        $this->assertNull($settings->saveLists(['witnesses' => "one.test\nhttps://two.test/ok"]));
+        $this->container['memoryCache']->flush();
+        [$first, $second] = [$this->project(), $this->project('Second')];
+        foreach (['a', 'b', 'c'] as $name) {
+            $many[] = $this->site($first, $name . '.example');
+        }
+        $id = $this->site($second, 'shop.example');
+        $this->sweep();
+        $this->assertNotContains('one.test', $this->asked, 'not asked while all is well');
+
+        $dead = ['a.example' => self::DEAD, 'b.example' => self::DEAD, 'c.example' => self::DEAD, 'shop.example' => self::DEAD];
+        $this->net = $dead + ['one.test' => self::DEAD, 'two.test' => self::DEAD];
+        $this->sweep();
+        $since = $this->now;
+        $this->sweep();
+        $this->assertSame([], $this->rows('incidents'));
+        $this->assertSame([$since, $since], [$settings->silentSince($first), $settings->silentSince($second)]);
 
         $this->net = [];
         $this->sweep();
         $this->sweep();
+        $this->assertSame([0, 0], [$settings->silentSince($first), $settings->silentSince($second)]);
         $this->assertSame(['ada'], array_column($this->mails, 0), 'told once, when the network is back');
+
+        $this->net = $dead + ['one.test' => self::DEAD];
+        $this->sweep();
+        $this->assertCount(4, $this->rows('incidents'), 'one that answers proves the network works');
+        $this->asked = [];
+        $this->sweep();
+        $this->assertNotContains('one.test', $this->asked, 'a site that stays down needs no witness');
+    }
+
+    public function testAWitnessThatMayNotBeAskedSaysNothing(): void
+    {
+        $settings = $this->container['lookoutSettings'];
+        $settings->saveLists(['witnesses' => 'one.test']);
+        $this->container['memoryCache']->flush();
+        $project = $this->project();
+        foreach (['a', 'b', 'c'] as $name) {
+            $this->site($project, $name . '.example');
+            $this->net[$name . '.example'] = self::DEAD;
+        }
+        $this->net['one.test'] = ['error' => 'private', 'status' => 0];
+        $this->sweep();
+        $this->assertSame([], $this->rows('incidents'), 'so the project\'s own sites decide');
     }
 
     public function testManySitesOnOneServerAreARealOutage(): void
@@ -503,9 +575,9 @@ class SweepTest extends LookoutTestCase
         $this->assertSame([], $this->asked);
 
         $this->site($running, 'c.example');
-        $this->net['c.example'] = self::DEAD; // so witnesses are wanted
+        $this->net['c.example'] = self::DEAD;
         $this->sweep();
-        $this->assertSame(['c.example', 'c.example'], $this->asked, 'a project that is stopped gives no witnesses either');
+        $this->assertSame(['c.example', 'c.example'], $this->asked);
     }
 
     public function testAStopBetweenTheTwoLooksHoldsTheSecond(): void
@@ -582,6 +654,75 @@ class SweepTest extends LookoutTestCase
         sort($this->mails);
         $this->assertSame(['ana', 'mia', 'zoe'], $this->mails, 'each of them once');
         $this->assertSame(['sent'], array_column($this->rows('outbox'), 'outcome'));
+    }
+
+    /** @return iterable<string, array{\Closure}> */
+    public static function departures(): iterable
+    {
+        yield 'left the project' => [static fn (self $t, int $project, int $user) => $t->container['projectUserRoleModel']->removeUser($project, $user)];
+        yield 'only a member now' => [static fn (self $t, int $project, int $user) => $t->container['projectUserRoleModel']->changeUserRole($project, $user, Role::PROJECT_MEMBER)];
+        yield 'account closed' => [static fn (self $t, int $project, int $user) => $t->container['userModel']->disable($user)];
+    }
+
+    #[DataProvider('departures')]
+    public function testWhoLeavesWhileOthersGetTheirMailGetsNone(\Closure $leave): void
+    {
+        $project = $this->project();
+        $this->container['lookoutSettings']->saveProject($project, ['email' => true, 'task' => false]);
+        foreach (['ana', 'mia'] as $name) {
+            $ids[$name] = $this->login($name);
+            $this->member($project, $ids[$name], Role::PROJECT_MANAGER);
+        }
+        $this->container['lookoutMail'] = $this->container->protect(function (array $user) use ($leave, $project, $ids): bool {
+            $this->mails[] = $user['username'];
+            $leave($this, $project, $ids['mia']);
+
+            return true;
+        });
+        $this->site($project, 'shop.example');
+        $this->net['shop.example'] = self::BROKEN;
+        $this->sweep();
+        $this->assertSame(['ana'], $this->mails);
+        $this->assertSame(['sent'], array_column($this->rows('outbox'), 'outcome'));
+    }
+
+    public function testAnAdministratorWhoStoppedBeingOneIsNotTold(): void
+    {
+        $ids = [$this->login('ada', Role::APP_ADMIN), $this->login('bo', Role::APP_ADMIN)];
+        $this->container['db']->table('users')->eq('username', 'admin')->update(['is_active' => 0]);
+        $this->container['db']->table('users')->in('id', $ids)->update(['email' => 'x@example.org']);
+        $this->container['lookoutMail'] = $this->container->protect(function (array $user) use ($ids): bool {
+            $this->mails[] = $user['username'];
+            $this->container['db']->table('users')->eq('id', $ids[1])->update(['role' => Role::APP_USER]);
+
+            return true;
+        });
+        foreach (['ours_from' => $this->now - 300, 'ours_until' => $this->now] as $name => $value) {
+            $this->container['lookoutSettings']->keep($name, $value);
+        }
+        $this->sweep();
+        $this->assertSame(['ada'], $this->mails);
+    }
+
+    public function testATaskMovedWhileNewsGoOutStaysWithoutThem(): void
+    {
+        $project = $this->project();
+        $other = $this->project('Second');
+        foreach (['a', 'b'] as $name) {
+            $this->site($project, $name . '.example');
+            $this->net[$name . '.example'] = self::BROKEN;
+        }
+        $this->sweep();
+        $tasks = array_map('intval', array_column($this->rows('incidents'), 'task_id'));
+        $this->container['lookoutSettings']->saveLimits(['alerts_hour' => 1]); // so both recoveries are one message
+        $this->container['memoryCache']->flush();
+        $this->container['dispatcher']->addListener(CommentModel::EVENT_CREATE, function ($event) use ($tasks, $other): void {
+            $this->container['db']->table('tasks')->in('id', array_diff($tasks, [(int) $event['comment']['task_id']]))->update(['project_id' => $other]);
+        });
+        $this->net = [];
+        $this->sweep(after: 3700);
+        $this->sweep();
+        $this->assertCount(1, array_merge(...array_map($this->container['commentModel']->getAll(...), $tasks)));
     }
 
     public function testNewsNeverFollowsATaskIntoAnotherProject(): void

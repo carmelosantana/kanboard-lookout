@@ -12,6 +12,8 @@ final class Settings extends Base
     /** Each holds the time it was turned off, so the page can say since when. */
     public const SWITCHES = ['checks', 'alerts', 'beats', 'adding', 'writes', 'private', 'task', 'email', 'hook'];
 
+    private const WITNESSES = 5;
+
     /** name => [default, lowest, highest] */
     public const LIMITS = [
         'per_project' => [50, 1, 500], 'per_server' => [200, 1, 5000], 'per_minute' => [100, 1, 1000], 'alerts_hour' => [20, 1, 200],
@@ -19,10 +21,11 @@ final class Settings extends Base
     ];
 
     /**
-     * A project's choices and their defaults. `hook` is a Vault reference, never an address, and `hook_by` who lent it. `left` holds Footfall sites a
+     * A project's choices and their defaults. `hook` is a Vault reference, never an address, and `hook_by` who lent it. `silent` is since when
+     * most of its sites have been silent at once. `left` holds Footfall sites a
      * person took off the list, `refused` the ones that could not be added and why.
      */
-    public const PROJECT = ['footfall' => true, 'task' => true, 'email' => false, 'hook' => '', 'hook_by' => 0, 'stopped' => 0, 'left' => [], 'refused' => []];
+    public const PROJECT = ['footfall' => true, 'task' => true, 'email' => false, 'hook' => '', 'hook_by' => 0, 'stopped' => 0, 'silent' => 0, 'left' => [], 'refused' => []];
 
     /** When the switch was turned off, or 0. Read past Kanboard's cache: a long run must notice. */
     public function stoppedAt(string $switch): int
@@ -107,24 +110,51 @@ final class Settings extends Base
         return self::words((string) $this->configModel->get('lookout_own', ''));
     }
 
-    /** Saves both lists, or returns the field and the first entry that is wrong. @return array{string, string}|null */
-    public function saveAddresses(string $ranges, string $own): ?array
+    /** Addresses an administrator trusts to answer whenever this server's network works. @return list<string> */
+    public function witnesses(): array
     {
-        $ranges = self::words($ranges);
-        $own = self::words($own);
-        foreach ($ranges as $range) {
-            if (!AddressGuard::isPrivateRange($range)) {
-                return ['ranges', $range];
+        return self::words((string) $this->configModel->get('lookout_witnesses', ''));
+    }
+
+    /** Since when silence in this project counts as our own network's fault, or 0. */
+    public function silentSince(int $projectId): int
+    {
+        return $this->kept('ours_since') ?: $this->project($projectId)['silent'];
+    }
+
+    /** Saves the administrator's lists, or says by field what is wrong and saves nothing. @param array<string, string> $typed @return ?array<string, string> */
+    public function saveLists(array $typed): ?array
+    {
+        $clean = [];
+        foreach (array_map(self::words(...), $typed) as $name => $words) {
+            foreach ($words as $i => $word) {
+                $shown = mb_substr($word, 0, 60);
+                $wrong = match ($name) {
+                    'ranges' => AddressGuard::isPrivateRange($word) ? null : e('%s is not a private range. Write it like 10.1.0.0/16.', $shown),
+                    'own' => filter_var($word, FILTER_VALIDATE_IP) !== false ? null : e('%s is not an IP address.', $shown),
+                    'witnesses' => ($words[$i] = self::witness($word)) !== null ? null : e('%s is not a web address.', $shown),
+                };
+                if ($wrong !== null) {
+                    return [$name => $wrong];
+                }
             }
-        }
-        foreach ($own as $address) {
-            if (filter_var($address, FILTER_VALIDATE_IP) === false) {
-                return ['own', $address];
+            if ($name === 'witnesses' && count($words) > self::WITNESSES) {
+                return [$name => e('Five are enough.')];
             }
+            $clean['lookout_' . $name] = implode(' ', $words);
         }
-        $this->configModel->save(['lookout_ranges' => implode(' ', $ranges), 'lookout_own' => implode(' ', $own)]);
+        $this->configModel->save($clean);
 
         return null;
+    }
+
+    private static function witness(string $typed): ?string
+    {
+        $url = Monitors::address($typed);
+        $parts = $url === null || filter_var($url, FILTER_VALIDATE_URL) === false ? [] : parse_url($url);
+        $private = filter_var(trim($parts['host'] ?? '', '[]'), FILTER_VALIDATE_IP) !== false && AddressGuard::isPrivateAddress(trim($parts['host'], '[]'));
+
+        return in_array($parts['scheme'] ?? '', ['http', 'https'], true) && !isset($parts['user']) && !$private ? $url : null;
     }
 
     /** @return list<string> */
@@ -138,7 +168,7 @@ final class Settings extends Base
         return (int) $this->configModel->get('lookout_agents_pause', 0) === 1;
     }
 
-    /** @return array{footfall: bool, task: bool, email: bool, hook: string, hook_by: int, stopped: int, left: list<int>, refused: array<int, string>} */
+    /** @return array{footfall: bool, task: bool, email: bool, hook: string, hook_by: int, stopped: int, silent: int, left: list<int>, refused: array<int, string>} */
     public function project(int $projectId): array
     {
         $saved = json_decode((string) $this->db->table('lookout_projects')->eq('project_id', $projectId)->findOneColumn('settings'), true);

@@ -10,3 +10,4 @@
 - Uptime, response time and 90 days of history that never count unchecked time as up.
 - 16 JSON-RPC procedures and five MCP tools under the same rules as the pages.
 - Administrators can stop everything or one part, set limits, and open private address ranges.
+- Lookout can tell its own network's fault from an outage, by sites the administrator names or by a project's own.

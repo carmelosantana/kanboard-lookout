@@ -43,6 +43,14 @@ $toggle = function (string $name, array $words, bool $on, int $since = 0): void 
                 <div data-part="control"><div data-slot="list-editor"><textarea id="lk-ranges" name="ranges" rows="3" spellcheck="false" aria-describedby="lk-ranges-desc lk-ranges-error"<?= isset($errors['ranges']) ? ' aria-invalid="true"' : '' ?>><?= $e($ranges) ?></textarea></div>
                     <p data-part="error" id="lk-ranges-error"<?= isset($errors['ranges']) ? '' : ' hidden' ?>><?= $e($errors['ranges'] ?? '') ?></p></div>
             </div>
+        </div></section>
+        <section data-slot="settings-section" id="lk-network"><header><h3><?= t('This server\'s network') ?></h3></header><div data-part="body">
+            <div data-slot="setting" data-kind="list" data-width="full">
+                <label for="lk-witnesses"><?= t('Sites that show whether the internet works') ?></label>
+                <p class="form-help" data-part="desc" id="lk-witnesses-desc"><?= t('When a site goes silent, Lookout asks these as well. If none of them answers, it is this server\'s network and nothing is marked down. Name two or three big ones from different companies, one in each line. Without them only a project with three sites or more can tell.') ?></p>
+                <div data-part="control"><div data-slot="list-editor"><textarea id="lk-witnesses" name="witnesses" rows="3" spellcheck="false" aria-describedby="lk-witnesses-desc lk-witnesses-error"<?= isset($errors['witnesses']) ? ' aria-invalid="true"' : '' ?>><?= $e($witnesses) ?></textarea></div>
+                    <p data-part="error" id="lk-witnesses-error"<?= isset($errors['witnesses']) ? '' : ' hidden' ?>><?= $e($errors['witnesses'] ?? '') ?></p></div>
+            </div>
             <div data-slot="setting" data-kind="list" data-width="full">
                 <label for="lk-own"><?= t('More addresses of this server') ?></label>
                 <p class="form-help" data-part="desc" id="lk-own-desc"><?= t('Lookout finds the addresses of this machine itself. Add the ones it can\'t see, one in each line: the public address of your router, or the Docker host. A private one is never asked, a public one only on ports 80 and 443.') ?></p>

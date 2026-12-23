@@ -22,5 +22,5 @@
 <?php if ($quiet > 0): ?>
     <p class="lk-fault"><?= t('An administrator stopped all alerts on %s. Nobody is told about an outage until they are back.', $this->dt->datetime($quiet)) ?></p>
 <?php elseif ($ours > 0): ?>
-    <p class="lk-fault"><?= t('This server can\'t reach the internet since %s. Failures are not counted as outages until it can.', $this->dt->datetime($ours)) ?></p>
+    <p class="lk-fault"><?= t('Most sites went silent at once on %s, so this server\'s own network is the likely cause. Until sites answer again, silence is not counted as an outage.', $this->dt->datetime($ours)) ?></p>
 <?php endif ?>
