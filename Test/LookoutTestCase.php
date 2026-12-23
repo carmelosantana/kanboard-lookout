@@ -61,6 +61,11 @@ abstract class LookoutTestCase extends Base
             return true;
         });
         $this->container['vaultSecrets'] = fn (): object => new class {
+            public function describe(string $ref): object
+            {
+                return (object) ['ok' => !str_contains($ref, 'revoked'), 'reason' => str_contains($ref, 'revoked') ? 'not_shared' : null];
+            }
+
             public function read(string $consumer, string $ref, ?string $job = null): object
             {
                 if ($consumer !== 'Lookout' || !str_starts_with($ref, 'vault://') || str_contains($ref, 'revoked')) {

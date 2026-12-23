@@ -38,10 +38,34 @@ final class Alerts extends Base
     public function ourNetworkIsBack(int $since, int $now): void
     {
         foreach ($this->db->table('users')->eq('role', 'app-admin')->eq('is_active', 1)->neq('email', '')->findAll() as $admin) {
-            ($this->lookoutMail)($admin, t('Lookout could not check your sites for a while'), '<p>' . htmlspecialchars(t(
+            ($this->lookoutMail)($admin, e('Lookout could not check your sites for a while'), '<p>' . htmlspecialchars(e(
                 'Most addresses went silent at once between %s and %s, so the network of this server was the likely cause. Nothing was marked down for it.',
                 $this->helper->dt->datetime($since), $this->helper->dt->datetime($now)
             )) . '</p>');
+        }
+    }
+
+    /** One marked message through one channel, right away. @return ?string why it could not be sent */
+    public function test(int $projectId, string $channel, int $userId, int $now): ?string
+    {
+        if (!in_array($channel, ['email', 'hook'], true) || !in_array($channel, $this->channels($projectId), true) || $this->lookoutSettings->stoppedAt('alerts') > 0) {
+            return e('Turn this on and save it first.');
+        }
+        if ($this->db->table(Events::TABLE)->eq('project_id', $projectId)->eq('kind', 'tested')->gt('at', $now - 60)->count() >= 3) {
+            return e('That was three tests in a minute. Wait a little.');
+        }
+        $this->lookoutEvents->add(['id' => 0, 'project_id' => $projectId], 'tested', $channel, $now, $userId);
+        $title = e('Test from Lookout');
+        $text = e('This is a test. Alerts for this project arrive here.');
+        try {
+            if ($channel === 'email') {
+                return ($this->lookoutMail)($this->userModel->getById($userId), $title, '<p>' . htmlspecialchars($text) . '</p>') ? null : e('Kanboard has no working email settings, or you have no address in your profile.');
+            }
+            $url = $this->container['vaultSecrets']->read('Lookout', $this->lookoutSettings->project($projectId)['hook'], 'project:' . $projectId)->reveal();
+
+            return ($this->lookoutPost)($url, $this->lookoutWords->test($title, $text, (string) parse_url($url, PHP_URL_HOST))) ? null : e('The webhook did not accept it.');
+        } catch (Throwable) {
+            return e('Vault did not hand out the webhook. Share the entry with Lookout there.');
         }
     }
 

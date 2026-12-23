@@ -9,6 +9,7 @@ use Kanboard\Plugin\Agents\Model\AgentTable;
 use Kanboard\Plugin\Lookout\Api\Procedures;
 use Kanboard\Plugin\Lookout\Api\Tools;
 use Kanboard\Plugin\Lookout\Engine\Sweep;
+use Kanboard\Plugin\Lookout\Helper\LookoutHelper;
 use Kanboard\Plugin\Lookout\Net\AddressGuard;
 use Kanboard\Plugin\Lookout\Net\Outside;
 use Pimple\Container;
@@ -17,7 +18,7 @@ class Plugin extends Base
 {
     public function initialize(): void
     {
-        foreach (['Settings', 'Events', 'Monitors', 'Incidents', 'Beats', 'Alerts', 'History', 'Words', 'Access', 'Actions', 'Sites'] as $name) {
+        foreach (['Settings', 'Events', 'Monitors', 'Incidents', 'Beats', 'Alerts', 'History', 'Words', 'Access', 'Actions', 'Sites', 'Overview'] as $name) {
             $class = __NAMESPACE__ . '\\Model\\' . $name;
             $this->container['lookout' . $name] = static fn (Container $c): object => new $class($c);
         }
@@ -44,6 +45,16 @@ class Plugin extends Base
         $this->applicationAccessMap->add('LookoutAdminController', '*', Role::APP_ADMIN);
         $this->applicationAccessMap->add('LookoutBeatController', 'beat', Role::APP_PUBLIC);
 
+        $this->helper->register('lookout', LookoutHelper::class);
+        $this->template->hook->attach('template:project:dropdown', 'Lookout:partial/dropdown');
+        $this->template->hook->attach('template:config:sidebar', 'Lookout:admin/sidebar');
+        $this->hook->on('kit:modules', static fn (string $controller, ?string $plugin): array => match (true) {
+            $plugin !== 'Lookout' => [],
+            $controller === 'LookoutAdminController' => ['settings'],
+            $controller === 'LookoutManageController' => ['dash', 'settings'],
+            default => ['dash'],
+        });
+
         $this->hook->on('foreman:jobs', fn (): array => [[
             'id' => 'lookout.check',
             'plugin' => 'Lookout',
@@ -52,6 +63,14 @@ class Plugin extends Base
             'budget' => 10,
             'run' => fn (int $deadline, string $trigger): array => $this->container['lookoutSweep']->run($deadline, $trigger),
         ]]);
+    }
+
+    public function onStartup(): void
+    {
+        if (strcasecmp((string) $this->router->getPlugin(), 'Lookout') === 0) {
+            $this->hook->on('template:layout:css', ['template' => 'plugins/Lookout/Assets/css/lookout.css']);
+            $this->hook->on('template:layout:js', ['template' => 'plugins/Lookout/Assets/js/lookout.js']);
+        }
     }
 
     /** Local handlers named by mcp-tools.json. */

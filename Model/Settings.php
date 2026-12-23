@@ -51,9 +51,9 @@ final class Settings extends Base
     }
 
     /** Jobs could not reach us, so their silence says nothing: each gets a full turn from now. */
-    public function forgiveBeats(int $now): void
+    public function forgiveBeats(int $now, int $projectId = 0): void
     {
-        $this->db->execute("UPDATE lookout_monitors SET next_at = ? + every_s + grace_s WHERE kind = 'beat' AND next_at < ? + every_s + grace_s", [$now, $now]);
+        $this->db->execute("UPDATE lookout_monitors SET next_at = ? + every_s + grace_s WHERE kind = 'beat' AND next_at < ? + every_s + grace_s" . ($projectId > 0 ? ' AND project_id = ?' : ''), $projectId > 0 ? [$now, $now, $projectId] : [$now, $now]);
     }
 
     /** A small value the engine keeps between runs, read past the cache. */

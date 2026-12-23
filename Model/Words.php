@@ -4,32 +4,35 @@ namespace Kanboard\Plugin\Lookout\Model;
 
 use Kanboard\Core\Base;
 
-/** Everything Lookout says, in one place, so a page, a task and an email call the same thing by the same name. */
+/**
+ * Everything Lookout says, in one place, so a page, a task and an email call the same thing by the same name. It is plain
+ * text from e(), never t(), which escapes for HTML: a template escapes it once, and a task title or an API reply not at all.
+ */
 final class Words extends Base
 {
     /** What went wrong, as a sentence that follows the site's name: "Shop answered 502". */
     public static function error(?string $error, ?int $status = null): string
     {
         return match ($error) {
-            'status' => t('answered %d', (int) $status),
-            'text' => t('answered, but the text you asked for is missing'),
-            'timeout' => t('did not answer in time'),
-            'connect' => t('refused the connection'),
-            'dropped' => t('dropped the connection'),
-            'dns' => t('has a name that could not be found'),
-            'tls' => t('could not set up a secure connection'),
-            'cert' => t('has a certificate that is not trusted'),
-            'cert_expired' => t('has an expired certificate'),
-            'cert_name' => t('has a certificate for another name'),
-            'redirects' => t('redirects too many times'),
-            'downgrade' => t('redirects from https to http'),
-            'silent' => t('has not called in time'),
-            'private', 'text_private' => t('leads to a private address'),
-            'blocked' => t('leads to an address that is never called'),
-            'port' => t('uses a port that is not allowed'),
-            'headers' => t('needs a header that Vault did not hand out'),
-            'invalid' => t('has an address that can\'t be read'),
-            default => t('was not checked'),
+            'status' => e('answered %d', (int) $status),
+            'text' => e('answered, but the text you asked for is missing'),
+            'timeout' => e('did not answer in time'),
+            'connect' => e('refused the connection'),
+            'dropped' => e('dropped the connection'),
+            'dns' => e('has a name that could not be found'),
+            'tls' => e('could not set up a secure connection'),
+            'cert' => e('has a certificate that is not trusted'),
+            'cert_expired' => e('has an expired certificate'),
+            'cert_name' => e('has a certificate for another name'),
+            'redirects' => e('redirects too many times'),
+            'downgrade' => e('redirects from https to http'),
+            'silent' => e('has not called in time'),
+            'private', 'text_private' => e('leads to a private address'),
+            'blocked' => e('leads to an address that is never called'),
+            'port' => e('uses a port that is not allowed'),
+            'headers' => e('needs a header that Vault did not hand out'),
+            'invalid' => e('has an address that can\'t be read'),
+            default => e('was not checked'),
         };
     }
 
@@ -37,32 +40,32 @@ final class Words extends Base
     public static function refused(string $why): string
     {
         return match ($why) {
-            'invalid' => t('This is not a web address.'),
-            'port' => t('Only ports 80, 443, 8080 and 8443 can be watched.'),
-            'dns' => t('This name could not be found. Check the spelling.'),
-            'private' => t('This is a private address. An administrator can open its range.'),
-            'blocked' => t('This address is never called.'),
-            'watched' => t('This is watched already.'),
-            'full' => t('This project has reached its number of monitors.'),
-            'server_full' => t('This server has reached its number of monitors.'),
-            'stopped' => t('The administrator has stopped adding monitors.'),
-            'name' => t('Give it a name.'),
-            'many' => t('Add up to %d at once.', Monitors::PASTE),
-            'every' => t('Choose one of the intervals.'),
-            'expect' => t('Write statuses like 200-399,403.'),
-            'text' => t('The text can be up to 256 bytes long.'),
-            'headers' => t('A header needs a plain name and a Vault reference.'),
-            default => t('This could not be saved.'),
+            'invalid' => e('This is not a web address.'),
+            'port' => e('Only ports 80, 443, 8080 and 8443 can be watched.'),
+            'dns' => e('This name could not be found. Check the spelling.'),
+            'private' => e('This is a private address. An administrator can open its range.'),
+            'blocked' => e('This address is never called.'),
+            'watched' => e('This is watched already.'),
+            'full' => e('This project has reached its number of monitors.'),
+            'server_full' => e('This server has reached its number of monitors.'),
+            'stopped' => e('The administrator has stopped adding monitors.'),
+            'name' => e('Give it a name.'),
+            'many' => e('Add up to %d at once.', Monitors::PASTE),
+            'every' => e('Choose one of the intervals.'),
+            'expect' => e('Write statuses like 200-399,403.'),
+            'text' => e('The text can be up to 256 bytes long.'),
+            'headers' => e('A header needs a plain name and a Vault reference.'),
+            default => e('This could not be saved.'),
         };
     }
 
     public static function span(int $seconds): string
     {
         return match (true) {
-            $seconds < 60 => t('%d s', max(0, $seconds)),
-            $seconds < 3600 => t('%d min', intdiv($seconds, 60)),
-            $seconds < 86400 => $seconds % 3600 < 60 ? t('%d h', intdiv($seconds, 3600)) : t('%d h %d min', intdiv($seconds, 3600), intdiv($seconds % 3600, 60)),
-            default => intdiv($seconds % 86400, 3600) === 0 ? t('%d d', intdiv($seconds, 86400)) : t('%d d %d h', intdiv($seconds, 86400), intdiv($seconds % 86400, 3600)),
+            $seconds < 60 => e('%d s', max(0, $seconds)),
+            $seconds < 3600 => e('%d min', intdiv($seconds, 60)),
+            $seconds < 86400 => $seconds % 3600 < 60 ? e('%d h', intdiv($seconds, 3600)) : e('%d h %d min', intdiv($seconds, 3600), intdiv($seconds % 3600, 60)),
+            default => intdiv($seconds % 86400, 3600) === 0 ? e('%d d', intdiv($seconds, 86400)) : e('%d d %d h', intdiv($seconds, 86400), intdiv($seconds % 86400, 3600)),
         };
     }
 
@@ -80,16 +83,16 @@ final class Words extends Base
         $name = $rows[0]['monitor']['name'];
         if ($count === 1) {
             return [match ($kind) {
-                'down' => t('%s is down', $name),
-                'up' => t('%s is back up', $name),
-                default => t('The certificate for %s ends soon', $name),
-            }, $this->detail($rows[0]) . "\n\n" . $this->link($rows[0], t('Open in Lookout'))];
+                'down' => e('%s is down', $name),
+                'up' => e('%s is back up', $name),
+                default => e('The certificate for %s ends soon', $name),
+            }, $this->detail($rows[0]) . "\n\n" . $this->link($rows[0], e('Open in Lookout'))];
         }
 
         return [match ($kind) {
-            'down' => t('%d sites are down', $count),
-            'up' => t('%d sites are back up', $count),
-            default => t('%d certificates end soon', $count),
+            'down' => e('%d sites are down', $count),
+            'up' => e('%d sites are back up', $count),
+            default => e('%d certificates end soon', $count),
         }, implode("\n", array_map(fn (array $r): string => '- ' . $this->link($r, $r['monitor']['name']) . ' ' . $this->detail($r, false), $rows))];
     }
 
@@ -97,11 +100,21 @@ final class Words extends Base
     public function payload(array $rows, string $host): string
     {
         [$title, $body] = $this->message($rows);
-        $text = $title . "\n" . $body;
+
+        return $this->fit($title . "\n" . $body, ['event' => $rows[0]['kind'], 'title' => $title] + (count($rows) === 1 ? $this->item($rows[0]) : ['items' => array_map($this->item(...), $rows)]), $host);
+    }
+
+    public function test(string $title, string $text, string $host): string
+    {
+        return $this->fit($title . "\n" . $text, ['event' => 'test', 'title' => $title], $host);
+    }
+
+    private function fit(string $text, array $value, string $host): string
+    {
         $value = match ($host) {
             'hooks.slack.com' => ['text' => $text],
             'discord.com', 'discordapp.com' => ['content' => mb_substr($text, 0, 1900), 'allowed_mentions' => ['parse' => []]],
-            default => ['event' => $rows[0]['kind'], 'title' => $title] + (count($rows) === 1 ? $this->item($rows[0]) : ['items' => array_map($this->item(...), $rows)]),
+            default => $value,
         };
 
         return json_encode($value, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
@@ -127,9 +140,9 @@ final class Words extends Base
 
         return match ($row['kind']) {
             'down' => ($full ? $what . ' ' : '') . self::error($i['error'], (int) $i['status']) . '.' . ($full
-                ? ' ' . t('It started at %s.', $when->datetime($i['started_at'])) . ($i['good_at'] === null ? '' : ' ' . t('It last worked at %s.', $when->datetime($i['good_at']))) : ''),
-            'up' => t('It was down for %s.', self::span((int) $i['ended_at'] - (int) $i['started_at'])),
-            default => t('It ends on %s.', $when->date($m['cert_until'])),
+                ? ' ' . e('It started at %s.', $when->datetime($i['started_at'])) . ($i['good_at'] === null ? '' : ' ' . e('It last worked at %s.', $when->datetime($i['good_at']))) : ''),
+            'up' => e('It was down for %s.', self::span((int) $i['ended_at'] - (int) $i['started_at'])),
+            default => e('It ends on %s.', $when->date($m['cert_until'])),
         };
     }
 

@@ -434,6 +434,21 @@ class SweepTest extends LookoutTestCase
         }
     }
 
+    public function testNamesStayPlainInTitlesAndHarmlessInText(): void
+    {
+        $this->site($this->project(), "shop.example | Salt & Co [x](https://evil.example) <b>");
+        $this->net['shop.example'] = self::BROKEN;
+        $this->sweep();
+        $task = $this->container['db']->table('tasks')->findOne();
+        $this->assertSame('Salt & Co [x](https://evil.example) <b> is down', $task['title'], 'Kanboard escapes a title itself');
+
+        $this->container['lookoutSettings']->saveProject((int) $task['project_id'], ['email' => true]);
+        $this->member((int) $task['project_id'], $this->login('mia'), Role::PROJECT_MANAGER);
+        $this->sweep();
+        $this->assertStringNotContainsString('href="https://evil.example', $this->mails[0][2]);
+        $this->assertStringNotContainsString('<b>', $this->mails[0][2]);
+    }
+
     public function testAHeaderTheVaultWontGiveIsNotDown(): void
     {
         $id = $this->site($this->project(), 'shop.example');

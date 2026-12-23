@@ -83,11 +83,16 @@ final class History extends Base
         if ($ids === []) {
             return [];
         }
-        // Days where they are whole, hours after that, and the checks themselves for the hours not summed yet.
+        // Days where they are whole, hours after that, and the checks themselves for the hours not summed yet and for what
+        // comes before the first whole one. Where those checks are gone, the window starts at the first whole part.
+        $settings = $this->lookoutSettings;
+        $byDay = $length > $settings->limit('keep_hours') * 86400;
         $from = $now - $length;
-        $open = max($from, min(intdiv($now, 3600) * 3600, $this->lookoutSettings->kept('rolled_hour') + 3600));
-        $cut = $length > $this->lookoutSettings->limit('keep_hours') * 86400 ? intdiv($open, 86400) * 86400 : $from;
-        foreach ([['lookout_days', 'day', $from, $cut], ['lookout_hours', 'hour', $cut, $open]] as [$table, $column, $start, $end]) {
+        $whole = (int) ceil($from / ($byDay ? 86400 : 3600)) * ($byDay ? 86400 : 3600);
+        $open = max($from, min(intdiv($now, 3600) * 3600, $settings->kept('rolled_hour') + 3600));
+        $first = $length <= $settings->limit('keep_checks') * 86400 && $whole < $open;
+        $cut = $byDay ? intdiv($open, 86400) * 86400 : $whole;
+        foreach ([['lookout_days', 'day', $whole, $cut], ['lookout_hours', 'hour', $cut, $open]] as [$table, $column, $start, $end]) {
             if ($start < $end) {
                 foreach ($this->db->table($table)->in('monitor_id', $ids)->gte($column, $start)->lt($column, $end)->findAll() as $row) {
                     foreach ($zero as $part => $_) {
@@ -97,12 +102,15 @@ final class History extends Base
             }
         }
         foreach ($this->db->table(Monitors::TABLE)->in('id', $ids)->columns('id', 'every_s')->findAll() as $monitor) {
-            foreach (array_intersect_key($this->measure((int) $monitor['id'], (int) $monitor['every_s'], $open, $now) ?? $zero, $zero) as $part => $seconds) {
-                $sums[$monitor['id']][$part] += $seconds;
+            foreach ([[$open, $now], ...($first ? [[$from, $whole]] : [])] as [$start, $end]) {
+                foreach (array_intersect_key($this->measure((int) $monitor['id'], (int) $monitor['every_s'], $start, $end) ?? $zero, $zero) as $part => $seconds) {
+                    $sums[$monitor['id']][$part] += $seconds;
+                }
             }
         }
+        $length = $first || $whole >= $open ? $length : $now - $whole;
 
-        return array_map(static fn (array $s): array => $s + ['percent' => Timeline::percent($s['up_s'], $s['down_s']), 'known' => min(1.0, array_sum($s) / $length)], $sums);
+        return array_map(static fn (array $s): array => $s + ['percent' => Timeline::percent($s['up_s'], $s['down_s']), 'known' => min(1.0, (float) (array_sum($s) / $length))], $sums);
     }
 
     /** The last checks of each monitor, oldest first, for the strip of beats. @return array<int, list<array>> */

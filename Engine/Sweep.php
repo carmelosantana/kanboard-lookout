@@ -34,7 +34,7 @@ final class Sweep extends Base
         $this->lookoutAlerts->run($this->now());
         $this->lookoutHistory->roll($this->now(), $deadline);
 
-        return ['status' => 'done', 'summary' => $settings->stoppedAt('checks') > 0 ? t('Stopped by the administrator') : t('%d checked', $checked)];
+        return ['status' => 'done', 'summary' => $settings->stoppedAt('checks') > 0 ? e('Stopped by the administrator') : e('%d checked', $checked)];
     }
 
     /**

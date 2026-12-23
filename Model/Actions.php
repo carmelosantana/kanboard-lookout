@@ -105,9 +105,9 @@ final class Actions extends Base
         $why = is_string($text) ? $this->lookoutIncidents->note($incident, $text, $this->lookoutAccess->userId(), $this->now()) : 'empty';
         if ($why !== null) {
             throw new InvalidArgumentException(match ($why) {
-                'empty' => t('Write something first.'),
-                'long' => t('A note can be up to %d characters long.', Incidents::NOTE),
-                default => t('This incident has reached its number of notes.'),
+                'empty' => e('Write something first.'),
+                'long' => e('A note can be up to %d characters long.', Incidents::NOTE),
+                default => e('This incident has reached its number of notes.'),
             });
         }
 
@@ -119,17 +119,17 @@ final class Actions extends Base
     {
         $monitor = $this->lookoutAccess->monitor('check', $id);
         if ($monitor['kind'] !== 'web') {
-            throw new InvalidArgumentException(t('A job calls us, so there is nothing to check.'));
+            throw new InvalidArgumentException(e('A job calls us, so there is nothing to check.'));
         }
         if ($monitor['paused_at'] !== null || $this->stops((int) $monitor['project_id']) !== []) {
-            throw new InvalidArgumentException(t('Checks are paused here.'));
+            throw new InvalidArgumentException(e('Checks are paused here.'));
         }
         $now = $this->now();
         if ($this->db->table(Events::TABLE)->eq('monitor_id', $monitor['id'])->eq('kind', 'asked')->gt('at', $now - 60)->exists()) {
-            throw new InvalidArgumentException(t('Someone checked this less than a minute ago.'));
+            throw new InvalidArgumentException(e('Someone checked this less than a minute ago.'));
         }
         if ($this->db->table(Events::TABLE)->eq('kind', 'asked')->eq('user_id', $this->lookoutAccess->userId())->gt('at', $now - 60)->count() >= self::CHECKS_A_MINUTE) {
-            throw new InvalidArgumentException(t('That was %d checks in a minute. Wait a little.', self::CHECKS_A_MINUTE));
+            throw new InvalidArgumentException(e('That was %d checks in a minute. Wait a little.', self::CHECKS_A_MINUTE));
         }
         $this->lookoutEvents->add($monitor, 'asked', '', $now, $this->lookoutAccess->userId());
         $this->start([$monitor]);
@@ -185,7 +185,7 @@ final class Actions extends Base
         }
         $monitors = $this->several(array_diff(array_keys($changes), ['name', 'every']) === [] ? 'update' : 'request', $ids);
         if (isset($changes['name']) && count($monitors) > 1) {
-            throw new InvalidArgumentException(t('Only one monitor at a time can be renamed.'));
+            throw new InvalidArgumentException(e('Only one monitor at a time can be renamed.'));
         }
         foreach ($monitors as $monitor) {
             $why = $this->lookoutMonitors->edit($monitor, $changes);
@@ -250,7 +250,7 @@ final class Actions extends Base
     {
         $most = $this->lookoutAccess->isPage() ? 100 : 20;
         if (!is_array($ids) || $ids === [] || count($ids) > $most) {
-            throw new InvalidArgumentException(t('Choose between 1 and %d monitors.', $most));
+            throw new InvalidArgumentException(e('Choose between 1 and %d monitors.', $most));
         }
 
         return array_map(fn (mixed $id): array => $this->lookoutAccess->monitor($action, $id), array_values(array_unique($ids, SORT_REGULAR)));
@@ -357,7 +357,7 @@ final class Actions extends Base
     private static function minutes(mixed $value): int
     {
         if ((!is_int($value) && !(is_string($value) && ctype_digit($value))) || (int) $value < 0 || (int) $value > self::LONGEST) {
-            throw new InvalidArgumentException(t('Choose up to 24 hours.'));
+            throw new InvalidArgumentException(e('Choose up to 24 hours.'));
         }
 
         return (int) $value;

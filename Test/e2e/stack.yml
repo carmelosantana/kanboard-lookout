@@ -1,0 +1,29 @@
+# A Kanboard to throw away, and a server that plays the sites it watches. Run by lookout-e2e.mjs, which says how.
+name: kb-e2e-lookout
+services:
+  kanboard:
+    image: kanboard/kanboard:v1.2.58
+    container_name: kb-e2e-lookout
+    ports: ["127.0.0.1:18122:80"]
+    entrypoint: ["/bin/bash", "/usr/local/bin/entrypoint-dev.sh"]
+    tmpfs: ["/var/www/app/plugins:mode=0777"]
+    volumes:
+      - ${HARNESS:?}/testing/entrypoint-dev.sh:/usr/local/bin/entrypoint-dev.sh:ro
+      - ${HARBOR:?}:/var/www/app/plugins/Harbor:ro
+      - ${FOREMAN:?}:/var/www/app/plugins/Foreman:ro
+      - ${FOOTFALL:?}:/var/www/app/plugins/Footfall:ro
+      - ${LOOKOUT:?}:/var/www/app/plugins/Lookout:ro
+      - data:/var/www/app/data
+    networks: { net: {} }
+  sites:
+    image: kanboard/kanboard:v1.2.58
+    container_name: kb-e2e-lookout-sites
+    ports: ["127.0.0.1:18123:80"]
+    entrypoint: ["php85", "-S", "0.0.0.0:80", "/sites.php"]
+    volumes: ["${LOOKOUT:?}/Test/e2e/sites.php:/sites.php:ro"]
+    environment: { PHP_CLI_SERVER_WORKERS: "8" }
+    networks:
+      net: { aliases: [shop.sites.example, signup.sites.example, blog.sites.example, api.sites.example, members.sites.example, docs.sites.example] }
+networks:
+  net: { ipam: { config: [{ subnet: 10.213.7.0/24 }] } }
+volumes: { data: {} }

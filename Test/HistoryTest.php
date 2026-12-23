@@ -69,6 +69,24 @@ class HistoryTest extends LookoutTestCase
         $this->assertLessThan(0.1, $sum['known'], 'most of the day was never checked');
     }
 
+    /** A window rarely starts on the hour, and what was checked before the first whole one counts too. */
+    public function testAWindowThatStartsWithinAnHourLosesNothing(): void
+    {
+        $id = $this->site($this->project(), 'shop.example');
+        $now = self::HOUR + 720;
+        $this->checks($id, $now - 25 * 3600, 25 * 60, fn (int $i): bool => $i >= 60 && $i !== 70);
+        $this->container['lookoutSettings']->keep('rolled_hour', self::HOUR - 26 * 3600);
+        $this->roll($now);
+
+        $day = $this->container['lookoutHistory']->availability([$id], 86400, $now)[$id];
+        $this->assertSame([86340, 60, 1.0], [$day['up_s'], $day['down_s'], $day['known']]);
+
+        // Past the days that keep every check only whole hours are left, so the share is of those.
+        $this->container['db']->table('lookout_hours')->insert(['monitor_id' => $id, 'hour' => self::HOUR - 30 * 86400 + 3600, 'up_s' => 3600]);
+        $month = $this->container['lookoutHistory']->availability([$id], 30 * 86400, $now)[$id];
+        $this->assertEqualsWithDelta((25 * 3600 + 3600) / (30 * 86400 - 2880), $month['known'], .0001);
+    }
+
     public function testBeatsAreTheLatestChecksOldestFirst(): void
     {
         $project = $this->project();
