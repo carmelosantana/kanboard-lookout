@@ -63,9 +63,12 @@ class Plugin extends Base
             'budget' => 10,
             'run' => fn (int $deadline, string $trigger): array => $this->container['lookoutSweep']->run($deadline, $trigger),
         ]]);
+
+        // After Harbor's own listener (0), so its kit's stylesheet comes first whatever order the plugins load in.
+        $this->dispatcher->addListener('app.bootstrap', $this->loadAssets(...), -10);
     }
 
-    public function onStartup(): void
+    private function loadAssets(): void
     {
         if (strcasecmp((string) $this->router->getPlugin(), 'Lookout') === 0) {
             $this->hook->on('template:layout:css', ['template' => 'plugins/Lookout/Assets/css/lookout.css']);

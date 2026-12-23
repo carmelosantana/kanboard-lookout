@@ -2,8 +2,10 @@
 
 namespace Kanboard\Plugin\Lookout\Test;
 
+use Kanboard\Core\Http\Router;
 use Kanboard\Plugin\Lookout\Api\Procedures;
 use Kanboard\Plugin\Lookout\Plugin;
+use Symfony\Contracts\EventDispatcher\Event;
 
 final class PluginTest extends LookoutTestCase
 {
@@ -39,5 +41,17 @@ final class PluginTest extends LookoutTestCase
         $this->assertSame(['dash', 'settings'], $kits('LookoutManageController', 'Lookout'));
         $this->assertSame(['settings'], $kits('LookoutAdminController', 'Lookout'));
         $this->assertSame([], $kits('BoardViewController', null));
+    }
+
+    /** Plugins load in directory order, so without this the kit's stylesheet could land after ours and undo it. */
+    public function testOurStylesheetComesAfterHarborsKit(): void
+    {
+        $router = $this->createMock(Router::class);
+        $router->method('getPlugin')->willReturn('Lookout');
+        $this->container['router'] = $router;
+        $this->container['dispatcher']->addListener('app.bootstrap', fn () => $this->container['hook']->on('template:layout:css', ['template' => 'kit-dash.css']));
+        $this->container['dispatcher']->dispatch(new Event(), 'app.bootstrap');
+        $styles = array_column($this->container['hook']->getListeners('template:layout:css'), 'template');
+        $this->assertSame('plugins/Lookout/Assets/css/lookout.css', end($styles));
     }
 }
