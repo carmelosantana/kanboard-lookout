@@ -72,12 +72,15 @@ final class Incidents extends Base
         if (mb_strlen($text) > self::NOTE) {
             return 'long';
         }
-        if ($this->db->table(Events::TABLE)->eq('incident_id', $incident['id'])->eq('kind', 'note')->count() >= self::NOTES) {
-            return 'full';
-        }
-        $this->lookoutEvents->add(['id' => (int) $incident['monitor_id'], 'project_id' => (int) $incident['project_id']], 'note', $text, $at, $user, (int) $incident['id']);
 
-        return null;
+        return $this->lookoutTurns->take(function () use ($incident, $text, $user, $at): ?string {
+            if ($this->db->table(Events::TABLE)->eq('incident_id', $incident['id'])->eq('kind', 'note')->count() >= self::NOTES) {
+                return 'full';
+            }
+            $this->lookoutEvents->add(['id' => (int) $incident['monitor_id'], 'project_id' => (int) $incident['project_id']], 'note', $text, $at, $user, (int) $incident['id']);
+
+            return null;
+        });
     }
 
     /** Kept as our own words for it, never the site's. */

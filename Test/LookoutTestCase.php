@@ -5,6 +5,7 @@ namespace Kanboard\Plugin\Lookout\Test;
 use Kanboard\Core\Plugin\SchemaHandler;
 use Kanboard\Core\Security\Role;
 use Kanboard\Plugin\Lookout\Net\AddressGuard;
+use Kanboard\Plugin\Lookout\Net\Resolver;
 use Kanboard\Plugin\Lookout\Plugin;
 use KanboardTests\units\Base;
 
@@ -20,12 +21,16 @@ abstract class LookoutTestCase extends Base
     protected array $net = [];
     /** The hosts asked, in order. */
     protected array $asked = [];
+    /** The headers that went out with them. */
+    protected array $sentHeaders = [];
     /** Webhook calls: [address, body]. */
     protected array $posts = [];
     protected bool $hookWorks = true;
     protected array $mails = [];
     /** host => addresses */
     protected array $dns = [];
+    /** Vault entries nobody here can open. */
+    protected array $closed = [];
 
     protected function setUp(): void
     {
@@ -41,6 +46,7 @@ abstract class LookoutTestCase extends Base
             foreach ($specs as $key => $spec) {
                 $host = parse_url($spec['url'], PHP_URL_HOST);
                 $this->asked[] = $host;
+                array_push($this->sentHeaders, ...array_filter([$spec['headers']]));
                 $answer = array_key_exists($host, $this->net) ? $this->net[$host] : [];
                 $answer = $answer instanceof \Closure ? $answer() : $answer;
                 if ($answer !== null) {
@@ -60,10 +66,12 @@ abstract class LookoutTestCase extends Base
 
             return true;
         });
+        $this->container['lookoutResolver'] = fn (): Resolver => new Resolver('', '');
+        $this->container['lookoutVault'] = $this->container->protect(fn (int $user, int $entry): bool => !in_array($entry, $this->closed, true));
         $this->container['vaultSecrets'] = fn (): object => new class {
             public function describe(string $ref): object
             {
-                return (object) ['ok' => !str_contains($ref, 'revoked'), 'reason' => str_contains($ref, 'revoked') ? 'not_shared' : null];
+                return (object) ['ok' => !str_contains($ref, 'revoked'), 'reason' => str_contains($ref, 'revoked') ? 'not_shared' : null, 'entryId' => (int) explode('/', $ref)[2]];
             }
 
             public function read(string $consumer, string $ref, ?string $job = null): object

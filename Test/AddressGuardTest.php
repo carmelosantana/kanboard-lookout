@@ -34,10 +34,10 @@ class AddressGuardTest extends TestCase
         yield 'gopher' => ['gopher://shop.example/', 'invalid'];
         yield 'port' => ['https://shop.example:22/', 'port'];
         yield 'unknown name' => ['https://nothing.example/', 'dns'];
-        foreach (['127.0.0.1', '10.0.0.5', '172.31.0.1', '192.168.1.10', '100.64.0.1', '[::1]', '[fd12::1]'] as $host) {
+        foreach (['10.0.0.5', '172.31.0.1', '192.168.1.10', '100.64.0.1', '[fd12::1]'] as $host) {
             yield $host => ['http://' . $host . '/', 'private'];
         }
-        foreach (['0.0.0.0', '169.254.169.254', '100.100.100.200', '168.63.129.16', '192.0.2.1', '203.0.113.9', '224.0.0.1', '255.255.255.255',
+        foreach (['127.0.0.1', '127.8.8.8', '[::1]', '0.0.0.0', '169.254.169.254', '100.100.100.200', '168.63.129.16', '192.0.2.1', '203.0.113.9', '224.0.0.1', '255.255.255.255',
             '[::]', '[fe80::1]', '[fd00:ec2::254]', '[::ffff:169.254.169.254]', '[::ffff:10.0.0.1]', '[64:ff9b::a9fe:a9fe]', '[2002:7f00:1::]', '[2001:db8::1]'] as $host) {
             yield $host => ['http://' . $host . '/', 'blocked'];
         }
@@ -71,7 +71,7 @@ class AddressGuardTest extends TestCase
     /** @return iterable<array{string}> */
     public static function badRanges(): iterable
     {
-        foreach (['169.254.0.0/16', '0.0.0.0/0', '10.0.0.0/7', '8.8.8.0/24', 'fd00:ec2::/64', '::/0', '192.168.1.0', '192.168.1.0/33', '192.168.1.0/x', 'nonsense/8', '100.100.0.0/16'] as $range) {
+        foreach (['127.0.0.0/8', '127.0.0.1/32', '::1/128', '169.254.0.0/16', '0.0.0.0/0', '10.0.0.0/7', '8.8.8.0/24', 'fd00:ec2::/64', '::/0', '192.168.1.0', '192.168.1.0/33', '192.168.1.0/x', 'nonsense/8', '100.100.0.0/16'] as $range) {
             yield $range => [$range];
         }
     }
@@ -86,8 +86,30 @@ class AddressGuardTest extends TestCase
 
     public function testRangesInsidePrivateSpaceAreAccepted(): void
     {
-        foreach (['10.0.0.0/8', '192.168.1.0/24', '192.168.1.10/32', '127.0.0.0/8', 'fd12:3456::/32', '::1/128'] as $range) {
+        foreach (['10.0.0.0/8', '192.168.1.0/24', '192.168.1.10/32', 'fd12:3456::/32'] as $range) {
             $this->assertTrue(AddressGuard::isPrivateRange($range), $range);
+        }
+    }
+
+    public function testTheServersOwnAddressesStayClosedInAnOpenRange(): void
+    {
+        $guard = new AddressGuard(['10.1.0.0/16', 'fd12::/16'], static fn (string $h): array => ['me.example' => ['10.1.0.7'], 'both.example' => ['10.1.0.8', 'fd12::7'], 'public.example' => ['93.184.215.14']][$h] ?? [], own: ['10.1.0.7', 'fd12::7', '93.184.215.14']);
+
+        $this->assertTrue($guard->check('http://10.1.0.8/')['ok']);
+        foreach (['http://10.1.0.7/', 'http://[fd12:0::7]/', 'https://me.example/', 'https://both.example/', 'https://public.example:8443/', 'http://93.184.215.14:8080/'] as $url) {
+            $this->assertSame('blocked', $guard->check($url)['why'] ?? '', $url);
+        }
+        // A site on the same machine as Kanboard is asked where everyone else asks it.
+        $this->assertTrue($guard->check('https://public.example/')['ok']);
+        $this->assertTrue($guard->check('http://public.example/')['ok']);
+    }
+
+    public function testKnowsTheAddressesOfThisMachine(): void
+    {
+        $own = AddressGuard::ownAddresses();
+        $this->assertContains('127.0.0.1', $own);
+        foreach (array_filter($own, static fn (string $ip): bool => AddressGuard::isPrivateAddress($ip) && !str_starts_with($ip, '127.') && !str_contains($ip, ':')) as $ip) {
+            $this->assertSame('blocked', (new AddressGuard([$ip . '/32']))->check("http://$ip/")['why'] ?? '', $ip);
         }
     }
 
@@ -99,6 +121,6 @@ class AddressGuardTest extends TestCase
     /** @param array<string, list<string>> $names @param list<string> $ranges */
     private function guard(array $names, array $ranges = []): AddressGuard
     {
-        return new AddressGuard($ranges, static fn (string $host): array => $names[$host] ?? []);
+        return new AddressGuard($ranges, static fn (string $host): array => $names[$host] ?? [], own: []);
     }
 }

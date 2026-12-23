@@ -12,6 +12,8 @@ final class Sweep extends Base
     /** Longer than this without a run, and the server may have been off. */
     private const GAP = 180;
     private const WITNESSES = 5;
+    /** Seconds of a run kept for the alerts: a fifth of it, within these. */
+    private const FOR_ALERTS = [3, 10];
 
     /** @return array{status: 'done'|'more'|'failed', summary: string} */
     public function run(int $deadline, string $trigger): array
@@ -25,13 +27,17 @@ final class Sweep extends Base
             $this->db->execute("UPDATE lookout_monitors SET next_at = ? + grace_s WHERE kind = 'beat' AND state = 'up' AND next_at < ? + grace_s", [$now, $now]);
         }
 
+        // What an earlier run had no time for goes first, because slow sites could use up the time again.
+        $length = max(0, $deadline - $now);
+        $this->lookoutAlerts->catchUp($now, $now + intdiv($length, 2));
         $checked = 0;
         if ($settings->stoppedAt('checks') === 0) {
-            $this->lookoutSites->sync($now);
-            $checked = $this->check($this->due($now), $deadline, $trigger === 'cli');
+            $end = $deadline - max(self::FOR_ALERTS[0], min(self::FOR_ALERTS[1], intdiv($length, 5)));
+            $this->lookoutSites->sync($now, $end);
+            $checked = $this->check($this->due($now), $end, $trigger === 'cli');
             $this->lookoutBeats->overdue($this->now());
         }
-        $this->lookoutAlerts->run($this->now());
+        $this->lookoutAlerts->run($this->now(), $deadline);
         $this->lookoutHistory->roll($this->now(), $deadline);
 
         return ['status' => 'done', 'summary' => $settings->stoppedAt('checks') > 0 ? e('Stopped by the administrator') : e('%d checked', $checked)];
@@ -79,27 +85,35 @@ final class Sweep extends Base
     }
 
     /**
-     * One request for every address and set of options, however many monitors want it.
+     * One request for every address and set of options, however many monitors want it. Every check there is comes
+     * through here, so this is where a stopped or closed project drops out. The pool looks again before each request.
      *
      * @return array<int, array> results by position in $monitors. A monitor without one was not checked.
      */
     private function ask(array $monitors, int $deadline): array
     {
         $specs = $wanted = $results = [];
+        $may = [];
         foreach ($monitors as $i => $monitor) {
+            $project = (int) $monitor['project_id'];
+            if (!($may[$project] ??= $this->lookoutSettings->mayCheck($project))) {
+                continue;
+            }
             $options = Monitors::options($monitor);
             $key = md5($monitor['url'] . "\n" . json_encode($options) . ($options['headers'] === [] ? '' : "\n" . $monitor['project_id']));
             $wanted[$key][] = $i;
             if (!array_key_exists($key, $specs)) {
                 try {
-                    $options['headers'] = array_map(fn (string $ref): string => $this->secret($ref, 'monitor:' . $monitor['id']), $options['headers']);
-                    $specs[$key] = ['url' => $monitor['url']] + $options;
+                    $specs[$key] = ['url' => $monitor['url'], 'headers' => $this->lookoutSecrets->headers($monitor), 'projects' => []] + $options;
                 } catch (Throwable) {
                     $specs[$key] = null;
                 }
             }
+            if ($specs[$key] !== null && !in_array($project, $specs[$key]['projects'], true)) {
+                $specs[$key]['projects'][] = $project;
+            }
         }
-        $answers = $specs === [] ? [] : ($this->lookoutAsk)(array_filter($specs), $deadline);
+        $answers = array_filter($specs) === [] ? [] : ($this->lookoutAsk)(array_filter($specs), $deadline);
         foreach ($wanted as $key => $list) {
             $answer = $specs[$key] === null ? ['ok' => false, 'error' => 'headers', 'status' => 0, 'ms' => null, 'cert_until' => null, 'hops' => [], 'ip' => null] : $answers[$key] ?? null;
             if ($answer !== null) {
@@ -110,17 +124,6 @@ final class Sweep extends Base
         return $results;
     }
 
-    /** A value from Vault, on one line so it can't add a header of its own. */
-    private function secret(string $ref, string $job): string
-    {
-        $value = $this->container['vaultSecrets']->read('Lookout', $ref, $job)->reveal();
-        if ($value === '' || preg_match('/[\r\n\0]/', $value) === 1) {
-            throw new \UnexpectedValueException('Not usable as a header.');
-        }
-
-        return $value;
-    }
-
     /** Whether the silence is ours. When too few sites were due to tell, a few others are asked as witnesses. */
     private function ours(array $monitors, array $round, int $deadline): bool
     {
@@ -128,8 +131,7 @@ final class Sweep extends Base
         $since = $this->lookoutSettings->kept('ours_since');
         if ($silent === []) {
             if ($since > 0 && array_filter(array_column($round, 'ok')) !== []) {
-                $this->lookoutAlerts->ourNetworkIsBack($since, $this->now());
-                $this->lookoutSettings->keep('ours_since', 0);
+                $this->isBack($since);
             }
 
             return false;
@@ -145,11 +147,18 @@ final class Sweep extends Base
             $this->lookoutSettings->keep('ours_since', $this->now());
             $this->logger->warning('Lookout: most addresses went silent at once, so nothing is marked down until our own network answers.');
         } elseif (!$ours && $since > 0) {
-            $this->lookoutAlerts->ourNetworkIsBack($since, $this->now());
-            $this->lookoutSettings->keep('ours_since', 0);
+            $this->isBack($since);
         }
 
         return $ours;
+    }
+
+    /** The next alerts tell the administrators. */
+    private function isBack(int $since): void
+    {
+        foreach (['ours_from' => $since, 'ours_until' => $this->now(), 'ours_told' => 0, 'ours_since' => 0] as $name => $value) {
+            $this->lookoutSettings->keep($name, $value);
+        }
     }
 
     /** Writes one answer down. Returns the monitor's state after it. */

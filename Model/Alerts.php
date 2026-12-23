@@ -16,33 +16,67 @@ final class Alerts extends Base
     /** People were told it is back. A reopened incident is news again only if it lasts. */
     private const SETTLE = 300;
     private const TRIES = 8;
+    /** Seconds one message may take, and what must be left of a run to begin one. */
+    private const LONGEST = 10;
+    private const ROOM = 3;
 
-    public function run(int $now): void
+    /** Whatever there is no time for stays in the outbox for the next run. */
+    public function run(int $now, int $deadline): void
     {
         if ($this->lookoutSettings->stoppedAt('alerts') > 0) {
             return;
         }
         $this->queue($now);
-        $this->deliver($now);
+        $this->ourNetworkIsBack($deadline);
+        $this->deliver($now, $deadline, false);
+    }
+
+    /** Sends only what an earlier run had no time for. What failed is tried again after the checks, when it may be old news. */
+    public function catchUp(int $now, int $deadline): void
+    {
+        if ($this->lookoutSettings->stoppedAt('alerts') === 0) {
+            $this->deliver($now, $deadline, true);
+        }
+    }
+
+    /** Seconds the next message may take, or 0 when it has to wait for the next run. */
+    private function time(int $deadline): int
+    {
+        $left = $deadline - ($this->lookoutClock)();
+
+        return $left < self::ROOM ? 0 : min(self::LONGEST, $left);
     }
 
     /** @return list<'task'|'email'|'hook'> the project's channels that are not stopped */
     public function channels(int $projectId): array
     {
         $project = $this->lookoutSettings->project($projectId);
+        if (!$this->db->table('projects')->eq('id', $projectId)->eq('is_active', 1)->exists()) {
+            return [];
+        }
 
         return array_values(array_filter(['task', 'email', 'hook'], fn (string $c): bool => (bool) $project[$c] && $this->lookoutSettings->stoppedAt($c) === 0));
     }
 
-    /** Tells the administrators, now that mail can leave again. */
-    public function ourNetworkIsBack(int $since, int $now): void
+    /** Tells the administrators, now that mail can leave again. Remembers how far it came. */
+    private function ourNetworkIsBack(int $deadline): void
     {
-        foreach ($this->db->table('users')->eq('role', 'app-admin')->eq('is_active', 1)->neq('email', '')->findAll() as $admin) {
+        $since = $this->lookoutSettings->kept('ours_from');
+        if ($since === 0 || $this->lookoutSettings->stoppedAt('email') > 0) {
+            return;
+        }
+        $until = $this->lookoutSettings->kept('ours_until');
+        foreach ($this->db->table('users')->eq('role', 'app-admin')->eq('is_active', 1)->neq('email', '')->gt('id', $this->lookoutSettings->kept('ours_told'))->asc('id')->findAll() as $admin) {
+            if ($this->time($deadline) === 0) {
+                return;
+            }
+            $this->lookoutSettings->keep('ours_told', (int) $admin['id']);
             ($this->lookoutMail)($admin, e('Lookout could not check your sites for a while'), '<p>' . htmlspecialchars(e(
                 'Most addresses went silent at once between %s and %s, so the network of this server was the likely cause. Nothing was marked down for it.',
-                $this->helper->dt->datetime($since), $this->helper->dt->datetime($now)
+                $this->helper->dt->datetime($since), $this->helper->dt->datetime($until)
             )) . '</p>');
         }
+        $this->lookoutSettings->keep('ours_from', 0);
     }
 
     /** One marked message through one channel, right away. @return ?string why it could not be sent */
@@ -51,19 +85,26 @@ final class Alerts extends Base
         if (!in_array($channel, ['email', 'hook'], true) || !in_array($channel, $this->channels($projectId), true) || $this->lookoutSettings->stoppedAt('alerts') > 0) {
             return e('Turn this on and save it first.');
         }
-        if ($this->db->table(Events::TABLE)->eq('project_id', $projectId)->eq('kind', 'tested')->gt('at', $now - 60)->count() >= 3) {
+        $full = $this->lookoutTurns->take(function () use ($projectId, $channel, $userId, $now): bool {
+            if ($this->db->table(Events::TABLE)->eq('project_id', $projectId)->eq('kind', 'tested')->gt('at', $now - 60)->count() >= 3) {
+                return true;
+            }
+            $this->lookoutEvents->add(['id' => 0, 'project_id' => $projectId], 'tested', $channel, $now, $userId);
+
+            return false;
+        });
+        if ($full) {
             return e('That was three tests in a minute. Wait a little.');
         }
-        $this->lookoutEvents->add(['id' => 0, 'project_id' => $projectId], 'tested', $channel, $now, $userId);
         $title = e('Test from Lookout');
         $text = e('This is a test. Alerts for this project arrive here.');
         try {
             if ($channel === 'email') {
                 return ($this->lookoutMail)($this->userModel->getById($userId), $title, '<p>' . htmlspecialchars($text) . '</p>') ? null : e('Kanboard has no working email settings, or you have no address in your profile.');
             }
-            $url = $this->container['vaultSecrets']->read('Lookout', $this->lookoutSettings->project($projectId)['hook'], 'project:' . $projectId)->reveal();
+            $url = $this->lookoutSecrets->hook($projectId);
 
-            return ($this->lookoutPost)($url, $this->lookoutWords->test($title, $text, (string) parse_url($url, PHP_URL_HOST))) ? null : e('The webhook did not accept it.');
+            return ($this->lookoutPost)($url, $this->lookoutWords->test($title, $text, (string) parse_url($url, PHP_URL_HOST)), self::LONGEST) ? null : e('The webhook did not accept it.');
         } catch (Throwable) {
             return e('Vault did not hand out the webhook. Share the entry with Lookout there.');
         }
@@ -111,10 +152,14 @@ final class Alerts extends Base
         }
     }
 
-    private function deliver(int $now): void
+    private function deliver(int $now, int $deadline, bool $late): void
     {
         $groups = [];
-        foreach ($this->db->table(self::TABLE)->isNull('sent_at')->lte('due_at', $now)->asc('id')->limit(1000)->findAll() as $row) {
+        $waiting = $this->db->table(self::TABLE)->isNull('sent_at')->lte('due_at', $now)->asc('id')->limit(1000);
+        if ($late) {
+            $waiting->eq('tries', 0);
+        }
+        foreach ($waiting->findAll() as $row) {
             $row['monitor'] = $this->lookoutMonitors->find((int) $row['monitor_id']);
             $row['incident'] = $row['incident_id'] === null ? null : $this->lookoutIncidents->find((int) $row['incident_id']);
             if (!self::stillTrue($row)) {
@@ -137,7 +182,10 @@ final class Alerts extends Base
                 }
                 $left -= count($messages);
                 foreach ($messages as $message) {
-                    $this->send($message, $now);
+                    if ($this->time($deadline) === 0) {
+                        return;
+                    }
+                    $this->send($message, $now, $deadline);
                 }
             }
         }
@@ -163,7 +211,7 @@ final class Alerts extends Base
         return count($rows) - count($digests) + count(array_unique(array_map(static fn (array $r): string => $r['kind'] . $r['sent_at'], $digests)));
     }
 
-    private function send(array $rows, int $now): void
+    private function send(array $rows, int $now, int $deadline): void
     {
         // Claimed first, so two runs at once can't both send it. A crash leaves it to be tried again in five minutes.
         $rows = array_values(array_filter($rows, fn (array $r): bool => $this->db->execute('UPDATE lookout_outbox SET due_at = ? WHERE id = ? AND due_at = ? AND sent_at IS NULL', [$now + 300, $r['id'], $r['due_at']])->rowCount() === 1));
@@ -173,12 +221,17 @@ final class Alerts extends Base
         try {
             $sent = match ($rows[0]['channel']) {
                 'task' => $this->toTask($rows),
-                'email' => $this->toEmail($rows),
-                'hook' => $this->toHook($rows),
+                'email' => $this->toEmail($rows, $deadline),
+                'hook' => $this->toHook($rows, $this->time($deadline)),
             };
         } catch (Throwable $e) {
             $this->logger->warning('Lookout: an alert could not be sent by ' . $rows[0]['channel'] . ' (' . get_class($e) . ')');
             $sent = false;
+        }
+        if ($sent === null) { // no time for all of it, which is not a failure
+            $this->mark($rows, ['due_at' => $now]);
+
+            return;
         }
         if ($sent) {
             $this->mark($rows, ['sent_at' => $now, 'outcome' => count($rows) > 1 ? 'digest' : 'sent']);
@@ -228,23 +281,35 @@ final class Alerts extends Base
         return true;
     }
 
-    private function toEmail(array $rows): bool
+    /** @return ?bool null when some managers still have to hear it. The rows remember who did. */
+    private function toEmail(array $rows, int $deadline): ?bool
     {
         [$title, $body] = $this->lookoutWords->message($rows);
         $ids = array_keys($this->projectUserRoleModel->getAllUsersGroupedByRole((int) $rows[0]['project_id'])['project-manager'] ?? []);
-        $sent = false;
-        foreach ($ids === [] ? [] : $this->db->table('users')->in('id', $ids)->eq('is_active', 1)->neq('email', '')->findAll() as $user) {
-            $sent = ($this->lookoutMail)($user, $title, $this->helper->text->markdown($body, true)) || $sent;
+        $told = array_values(array_intersect(...array_map(static fn (array $r): array => (array) json_decode((string) $r['told'], true), [$rows[0], ...$rows])));
+        $sent = $told !== [];
+        foreach ($ids === [] ? [] : $this->db->table('users')->in('id', $ids)->eq('is_active', 1)->neq('email', '')->asc('id')->findAll() as $user) {
+            if (in_array((int) $user['id'], $told, true)) {
+                continue;
+            }
+            if ($this->time($deadline) === 0) {
+                return null;
+            }
+            if (($this->lookoutMail)($user, $title, $this->helper->text->markdown($body, true))) {
+                $sent = true;
+                $told[] = (int) $user['id'];
+                $this->mark($rows, ['told' => json_encode(array_values($told))]);
+            }
         }
 
         return $sent;
     }
 
-    private function toHook(array $rows): bool
+    private function toHook(array $rows, int $seconds): bool
     {
         $project = (int) $rows[0]['project_id'];
-        $url = $this->container['vaultSecrets']->read('Lookout', $this->lookoutSettings->project($project)['hook'], 'project:' . $project)->reveal();
+        $url = $this->lookoutSecrets->hook($project);
 
-        return ($this->lookoutPost)($url, $this->lookoutWords->payload($rows, (string) parse_url($url, PHP_URL_HOST)));
+        return ($this->lookoutPost)($url, $this->lookoutWords->payload($rows, (string) parse_url($url, PHP_URL_HOST)), $seconds);
     }
 }

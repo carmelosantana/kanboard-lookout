@@ -40,14 +40,16 @@ function create_tables(PDO $pdo, string $id, string $end = ''): void
             user_id INTEGER NOT NULL DEFAULT 0, body TEXT NOT NULL" . $owned('project_id', 'projects'),
         // `about` names the news once, as in "down:12:1", so nothing can be sent twice on a channel.
         'lookout_outbox' => "id $id, $project, $monitor, incident_id INTEGER NULL, about VARCHAR(48) NOT NULL, kind VARCHAR(8) NOT NULL, channel VARCHAR(8) NOT NULL,
-            created_at INTEGER NOT NULL, due_at INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0, sent_at INTEGER NULL, outcome VARCHAR(16) NULL,
+            created_at INTEGER NOT NULL, due_at INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0, sent_at INTEGER NULL, outcome VARCHAR(16) NULL, told TEXT NULL,
             UNIQUE (about, channel)" . $owned('project_id', 'projects') . $owned('monitor_id', 'lookout_monitors'),
         'lookout_projects' => ($end === '' ? 'project_id INTEGER NOT NULL PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE' : 'project_id INTEGER NOT NULL PRIMARY KEY')
             . ', settings TEXT NOT NULL' . $owned('project_id', 'projects'),
+        'lookout_turns' => 'id INTEGER NOT NULL PRIMARY KEY, turn INTEGER NOT NULL', // one row, which Turns holds
     ];
     foreach ($tables as $name => $columns) {
         $pdo->exec("CREATE TABLE IF NOT EXISTS $name ($columns)$end");
     }
+    $pdo->exec($end === '' ? 'INSERT INTO lookout_turns (id, turn) VALUES (1, 0) ON CONFLICT DO NOTHING' : 'INSERT IGNORE INTO lookout_turns (id, turn) VALUES (1, 0)');
 }
 
 /** Index name => table and columns. @return array<string, array{string, string}> */

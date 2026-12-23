@@ -7,7 +7,8 @@ use Kanboard\Core\Base;
 /** The real network and mail. Rules live elsewhere, so this stays small enough to read in one go. */
 final class Outside extends Base
 {
-    private const POST_SECONDS = 10;
+    /** A webhook's answer is not read beyond this, headers and all. */
+    private const REPLY_LIMIT = 16_384;
 
     /** @param array<string, array> $specs @return array<string, array> */
     public function ask(array $specs, int $deadline): array
@@ -16,19 +17,39 @@ final class Outside extends Base
         $open = $settings->ranges() !== [];
         $guard = $this->lookoutGuard;
         $stopped = static fn (): bool => $settings->stoppedAt('checks') > 0 || ($open && $settings->stoppedAt('private') > 0);
-
-        return (new Pool($stopped))->run(array_map(static fn (array $spec): Probe => new Probe($spec, $guard), $specs), (float) $deadline);
+        // One request can serve several projects. It goes out while any of them still wants it.
+        $skip = static fn (string $key): bool => array_filter($specs[$key]['projects'], $settings->mayCheck(...)) === [];
+        $this->lookoutResolver->begin((float) $deadline, AddressGuard::names(array_column($specs, 'url')));
+        try {
+            return (new Pool($stopped, $skip))->run(array_map(static fn (array $spec): Probe => new Probe($spec, $guard), $specs), (float) $deadline);
+        } finally {
+            $this->lookoutResolver->end();
+        }
     }
 
     /** Sends one webhook. The address passes the same guard as a monitor's, and a redirect is not followed. */
-    public function post(#[\SensitiveParameter] string $url, string $body): bool
+    public function post(#[\SensitiveParameter] string $url, string $body, int $seconds): bool
     {
-        $target = $this->lookoutGuard->check($url);
-        if (!$target['ok'] || ($target['scheme'] !== 'https' && !AddressGuard::isPrivateAddress($target['ip']))) {
+        $end = microtime(true) + $seconds;
+        $this->lookoutResolver->begin($end);
+        try {
+            $target = $this->lookoutGuard->check($url);
+        } finally {
+            $this->lookoutResolver->end();
+        }
+
+        return $target['ok'] && ($target['scheme'] === 'https' || AddressGuard::isPrivateAddress($target['ip'])) && self::send($target, $body, $end - microtime(true));
+    }
+
+    /** @param array $target what the guard returned @param array<int, mixed> $extra more curl options, for a test's own server */
+    public static function send(#[\SensitiveParameter] array $target, string $body, float $seconds, array $extra = []): bool
+    {
+        if ($seconds < 0.1) {
             return false;
         }
+        $left = self::REPLY_LIMIT;
         $handle = curl_init();
-        curl_setopt_array($handle, [
+        curl_setopt_array($handle, $extra + [
             CURLOPT_URL => $target['url'],
             CURLOPT_RESOLVE => [trim($target['host'], '[]') . ':' . $target['port'] . ':' . (str_contains($target['ip'], ':') ? '[' . $target['ip'] . ']' : $target['ip'])],
             CURLOPT_POSTFIELDS => $body,
@@ -38,14 +59,24 @@ final class Outside extends Base
             CURLOPT_FOLLOWLOCATION => false,
             CURLOPT_PROXY => '',
             CURLOPT_NOPROXY => '*',
-            CURLOPT_TIMEOUT => self::POST_SECONDS,
+            CURLOPT_TIMEOUT_MS => (int) (1000 * $seconds),
             CURLOPT_NOSIGNAL => true,
-            CURLOPT_WRITEFUNCTION => static fn ($handle, string $chunk): int => strlen($chunk), // the reply is not kept
+            CURLOPT_HEADERFUNCTION => static function ($handle, string $line) use (&$left): int {
+                $left -= strlen($line);
+
+                return $left > 0 ? strlen($line) : 0;
+            },
+            CURLOPT_WRITEFUNCTION => static function ($handle, string $chunk) use (&$left, &$answered): int {
+                $answered = true; // the headers are complete, and the rest is not needed
+                $left -= strlen($chunk);
+
+                return $left > 0 ? strlen($chunk) : 0;
+            },
         ]);
-        curl_exec($handle);
+        $whole = curl_exec($handle) !== false;
         $status = curl_getinfo($handle, CURLINFO_RESPONSE_CODE);
 
-        return $status >= 200 && $status < 300;
+        return ($whole || $answered) && $status >= 200 && $status < 300;
     }
 
     public function mail(array $user, string $subject, string $html): bool

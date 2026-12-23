@@ -150,6 +150,14 @@ class ProbeTest extends TestCase
         $this->assertStringNotContainsString('topsecret', json_encode($this->run1($probe, $this->answer(500), false)));
     }
 
+    public function testAHeaderNeverLeavesInTheClear(): void
+    {
+        $probe = $this->probe(['url' => 'http://shop.example/', 'headers' => ['X-Key' => 'topsecret']]);
+
+        $this->assertNull($probe->request());
+        $this->assertSame('headers_http', $probe->result()['error']);
+    }
+
     public function testTheTimeLimitCoversTheWholeCheck(): void
     {
         $probe = $this->probe(['timeout' => 10]);

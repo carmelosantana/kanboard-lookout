@@ -31,6 +31,7 @@ final class Words extends Base
             'blocked' => e('leads to an address that is never called'),
             'port' => e('uses a port that is not allowed'),
             'headers' => e('needs a header that Vault did not hand out'),
+            'headers_http' => e('needs a header from Vault, which is only sent over https'),
             'invalid' => e('has an address that can\'t be read'),
             default => e('was not checked'),
         };
@@ -54,7 +55,10 @@ final class Words extends Base
             'every' => e('Choose one of the intervals.'),
             'expect' => e('Write statuses like 200-399,403.'),
             'text' => e('The text can be up to 256 bytes long.'),
-            'headers' => e('A header needs a plain name and a Vault reference.'),
+            'headers' => e('A header needs a plain name and a Vault reference. It looks like vault://12/password.'),
+            'headers_http' => e('A header from Vault is only sent to an https address.'),
+            'vault_off' => e('Vault is not handing anything out. An administrator can turn on its Server sharing.'),
+            'vault_entry' => e('You can only use an entry if you can open it in Vault yourself. Ask its owner to share it with you.'),
             default => e('This could not be saved.'),
         };
     }

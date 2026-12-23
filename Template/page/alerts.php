@@ -28,7 +28,7 @@ $hookSays = match ($hook) {
             </div>
             <div data-slot="setting" data-width="lg">
                 <label for="lk-hook"><?= t('Webhook') ?></label>
-                <p class="form-help" data-part="desc" id="lk-hook-desc"><?= $vault || $s['hook'] !== '' ? t('For Slack, Discord or your own service. Put its address into Vault, share that entry with Lookout and paste the reference here.') : t('Needs the Vault plugin, because a webhook\'s address works like a password.') ?><?= $off('hook') ?></p>
+                <p class="form-help" data-part="desc" id="lk-hook-desc"><?= $vault || $s['hook'] !== '' ? t('For Slack, Discord or your own service. Put its address into Vault, share that entry with Lookout and paste the reference here. You can use entries that you can open yourself.') : t('Needs the Vault plugin, because a webhook\'s address works like a password.') ?><?= $off('hook') ?></p>
                 <div data-part="control"><input type="text" id="lk-hook" name="hook" value="<?= $e($s['hook']) ?>" <?= $vault ? 'placeholder="vault://12/password" ' : '' ?>pattern="vault://[1-9][0-9]*/[^\/@?#\s]+" spellcheck="false" autocomplete="off" aria-describedby="lk-hook-desc lk-hook-error"<?= $hookSays === '' ? '' : ' aria-invalid="true"' ?><?= $vault || $s['hook'] !== '' ? '' : ' readonly' ?>>
                     <?= $test('hook', $s['hook'] !== '' && $hookSays === '') ?>
                     <p data-part="error" id="lk-hook-error"<?= $hookSays === '' ? ' hidden' : '' ?>><?= $hookSays ?></p></div>

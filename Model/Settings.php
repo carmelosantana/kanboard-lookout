@@ -19,10 +19,10 @@ final class Settings extends Base
     ];
 
     /**
-     * A project's choices and their defaults. `hook` is a Vault reference, never an address. `left` holds Footfall sites a
+     * A project's choices and their defaults. `hook` is a Vault reference, never an address, and `hook_by` who lent it. `left` holds Footfall sites a
      * person took off the list, `refused` the ones that could not be added and why.
      */
-    public const PROJECT = ['footfall' => true, 'task' => true, 'email' => false, 'hook' => '', 'stopped' => 0, 'left' => [], 'refused' => []];
+    public const PROJECT = ['footfall' => true, 'task' => true, 'email' => false, 'hook' => '', 'hook_by' => 0, 'stopped' => 0, 'left' => [], 'refused' => []];
 
     /** When the switch was turned off, or 0. Read past Kanboard's cache: a long run must notice. */
     public function stoppedAt(string $switch): int
@@ -120,7 +120,7 @@ final class Settings extends Base
         return (int) $this->configModel->get('lookout_agents_pause', 0) === 1;
     }
 
-    /** @return array{footfall: bool, task: bool, email: bool, hook: string, stopped: int, left: list<int>, refused: array<int, string>} */
+    /** @return array{footfall: bool, task: bool, email: bool, hook: string, hook_by: int, stopped: int, left: list<int>, refused: array<int, string>} */
     public function project(int $projectId): array
     {
         $saved = json_decode((string) $this->db->table('lookout_projects')->eq('project_id', $projectId)->findOneColumn('settings'), true);
@@ -128,7 +128,19 @@ final class Settings extends Base
         return array_replace(self::PROJECT, array_intersect_key(is_array($saved) ? $saved : [], self::PROJECT));
     }
 
+    /** Whether this project's sites may be asked right now. Read before every request, past the cache. */
+    public function mayCheck(int $projectId): bool
+    {
+        return $this->stoppedAt('checks') === 0 && $this->db->table('projects')->eq('id', $projectId)->eq('is_active', 1)->exists() && $this->project($projectId)['stopped'] === 0;
+    }
+
+    /** Only these choices change, even when someone else saves others at the same moment. */
     public function saveProject(int $projectId, array $changes): void
+    {
+        $this->lookoutTurns->take(fn () => $this->write($projectId, $changes));
+    }
+
+    private function write(int $projectId, array $changes): void
     {
         $settings = $this->project($projectId);
         foreach (self::PROJECT as $name => $default) {

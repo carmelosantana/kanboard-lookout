@@ -14,8 +14,10 @@ use InvalidArgumentException;
  *  - Only http and https, on four ports, to a plain host name or a canonical address, with no user part.
  *  - Every address a name resolves to must pass. One bad answer refuses the name.
  *  - Private networks are refused unless an administrator opened that range.
- *  - Metadata, link-local, reserved and documentation addresses are always refused, and so is every IPv6 form that
- *    carries an IPv4 address.
+ *  - Loopback, metadata, link-local, reserved and documentation addresses are always refused, and so is every IPv6 form
+ *    that carries an IPv4 address.
+ *  - This server's own private addresses are always refused, whatever range is open. On a public one it is asked on the
+ *    two web ports only: a site beside Kanboard is there for everybody.
  *  - The caller connects to the returned address and asks for the returned URL, so neither a second DNS answer nor
  *    another reading of the URL can move the request.
  */
@@ -24,32 +26,56 @@ final class AddressGuard
     public const PORTS = [80, 443, 8080, 8443];
 
     private const PRIVATE = [
-        '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '198.18.0.0/15', '::1/128', 'fc00::/7',
+        '10.0.0.0/8', '100.64.0.0/10', '172.16.0.0/12', '192.168.0.0/16', '198.18.0.0/15', 'fc00::/7',
     ];
 
     /** Wins over PRIVATE, and no setting opens it. */
     private const BLOCKED = [
-        '0.0.0.0/8', '100.100.100.200/32', '169.254.0.0/16', '192.0.0.0/24', '192.0.2.0/24', '192.88.99.0/24', '198.51.100.0/24',
+        '0.0.0.0/8', '127.0.0.0/8', '100.100.100.200/32', '169.254.0.0/16', '192.0.0.0/24', '192.0.2.0/24', '192.88.99.0/24', '198.51.100.0/24',
         '203.0.113.0/24', '224.0.0.0/4', '240.0.0.0/4',
         '168.63.129.16/32', // public, but on Azure it answers only from inside the machine
-        'fd00:ec2::254/128', '2001::/23', '2001:db8::/32', '2002::/16', '3fff::/20',
+        '::1/128', 'fd00:ec2::254/128', '2001::/23', '2001:db8::/32', '2002::/16', '3fff::/20',
     ];
 
     private Closure $resolver;
+    /** @var array<string, true> */
+    private array $own;
 
     /**
      * @param list<string> $openRanges private ranges an administrator opened
      * @param ?Closure(string): list<string> $resolver replaces DNS in tests
-     * @param list<int> $ports
+     * @param ?list<string> $own this server's addresses, for tests
      */
-    public function __construct(private readonly array $openRanges = [], ?Closure $resolver = null, private readonly array $ports = self::PORTS)
+    public function __construct(private readonly array $openRanges = [], ?Closure $resolver = null, ?array $own = null)
     {
         foreach ($openRanges as $range) {
             if (!self::isPrivateRange($range)) {
                 throw new InvalidArgumentException('Not a private range.');
             }
         }
-        $this->resolver = $resolver ?? self::resolve(...);
+        $this->resolver = $resolver ?? (new Resolver())->of(...);
+        $this->own = array_fill_keys(array_filter(array_map(static fn (string $ip): string => (string) @inet_pton($ip), $own ?? self::ownAddresses())), true);
+    }
+
+    /** @return list<string> every address of this server that it can know of */
+    public static function ownAddresses(): array
+    {
+        $own = ['127.0.0.1', '::1', (string) ($_SERVER['SERVER_ADDR'] ?? '')];
+        foreach (@net_get_interfaces() ?: [] as $interface) {
+            foreach ($interface['unicast'] ?? [] as $at) {
+                $own[] = explode('%', $at['address'] ?? '')[0];
+            }
+        }
+
+        return array_values(array_unique(array_filter($own)));
+    }
+
+    /** The names in these addresses that will have to be looked up. @param list<string> $urls @return list<string> */
+    public static function names(array $urls): array
+    {
+        $hosts = array_map(static fn (string $url): string => strtolower((string) parse_url($url, PHP_URL_HOST)), $urls);
+
+        return array_values(array_unique(array_filter($hosts, self::plainName(...))));
     }
 
     /** Whether an administrator may open this range: written as a network, wholly private, and nothing blocked in it. */
@@ -91,7 +117,7 @@ final class AddressGuard
         }
         $default = $scheme === 'https' ? 443 : 80;
         $port = $parts['port'] ?? $default;
-        if (!in_array($port, $this->ports, true)) {
+        if (!in_array($port, self::PORTS, true)) {
             return self::no('port');
         }
 
@@ -107,7 +133,7 @@ final class AddressGuard
         if ($ips === []) {
             return self::no('dns');
         }
-        $verdicts = array_map($this->classify(...), $ips);
+        $verdicts = array_map(fn (string $ip): string => $this->classify($ip, $port), $ips);
         foreach (['blocked', 'private'] as $why) {
             if (in_array($why, $verdicts, true)) {
                 return self::no($why);
@@ -137,10 +163,13 @@ final class AddressGuard
     }
 
     /** public | private | blocked. Anything that does not parse is blocked. */
-    private function classify(string $ip): string
+    private function classify(string $ip, int $port): string
     {
         $bin = @inet_pton($ip);
         if ($bin === false || self::inAny($bin, self::BLOCKED)) {
+            return 'blocked';
+        }
+        if (isset($this->own[$bin]) && (self::inAny($bin, self::PRIVATE) || !in_array($port, [80, 443], true))) {
             return 'blocked';
         }
         if (self::inAny($bin, self::PRIVATE)) {
@@ -192,17 +221,6 @@ final class AddressGuard
 
         return substr($bin, 0, $bytes) === substr($net, 0, $bytes)
             && ($rest === 0 || (ord($bin[$bytes]) & $mask) === (ord($net[$bytes]) & $mask));
-    }
-
-    /** @return list<string> */
-    private static function resolve(string $host): array
-    {
-        $ips = @gethostbynamel($host) ?: [];
-        foreach (@dns_get_record($host, DNS_AAAA) ?: [] as $record) {
-            $ips[] = (string) ($record['ipv6'] ?? '');
-        }
-
-        return array_values(array_filter($ips));
     }
 
     private static function no(string $why): array

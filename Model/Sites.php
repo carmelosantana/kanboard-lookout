@@ -3,14 +3,17 @@
 namespace Kanboard\Plugin\Lookout\Model;
 
 use Kanboard\Core\Base;
+use Kanboard\Plugin\Lookout\Net\AddressGuard;
 
 /** The websites Footfall already knows. They are watched without anyone typing them again. */
 final class Sites extends Base
 {
     private const EVERY = 300;
+    /** Seconds to look up the names of a project's new sites. */
+    private const LOOKUP = 5;
 
     /** Adds what is new and follows a site that moved. */
-    public function sync(int $now): void
+    public function sync(int $now, int $deadline): void
     {
         if (!isset($this->container['footfallSites']) || $this->lookoutSettings->stoppedAt('adding') > 0) {
             return;
@@ -21,11 +24,21 @@ final class Sites extends Base
                 continue;
             }
             $refused = [];
-            foreach ($this->found((int) $project['id']) as $site) {
+            $sites = $this->found((int) $project['id']);
+            $new = array_filter($sites, static fn (array $s): bool => in_array($s['state'], ['moved', 'ready', 'refused'], true));
+            if ($new !== []) {
+                $this->lookoutResolver->begin(min((float) $deadline, microtime(true) + self::LOOKUP), AddressGuard::names(array_map(static fn (array $s): string => 'https://' . $s['domain'], $new)));
+            }
+            foreach ($sites as $site) {
+                if (($this->lookoutClock)() >= $deadline) {
+                    $this->lookoutResolver->end();
+
+                    return; // the next run goes on
+                }
                 if ($site['state'] === 'moved') {
                     $target = $this->lookoutGuard->check('https://' . $site['domain'] . '/');
                     if ($target['ok']) {
-                        $this->lookoutMonitors->update($site['monitor'], ['url' => $target['url'], 'host' => $target['host'], 'state' => 'new', 'state_since' => $now, 'next_at' => $now, 'error' => null, 'checked_at' => null, 'cert_until' => null]);
+                        $this->lookoutMonitors->move($site['monitor'], $target['url'], $target['host'], $now);
                         $this->lookoutIncidents->end($site['monitor'], $now);
                     }
                 } elseif (in_array($site['state'], ['ready', 'refused'], true)) {
@@ -35,6 +48,7 @@ final class Sites extends Base
                     }
                 }
             }
+            $this->lookoutResolver->end();
             if ($refused !== $settings['refused']) {
                 $this->lookoutSettings->saveProject((int) $project['id'], ['refused' => $refused]);
             }

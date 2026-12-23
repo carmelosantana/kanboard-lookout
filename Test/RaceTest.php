@@ -1,0 +1,90 @@
+<?php
+
+namespace Kanboard\Plugin\Lookout\Test;
+
+use Kanboard\Plugin\Lookout\Model\Incidents;
+use KanboardTests\units\Base;
+use PDO;
+
+require_once 'tests/units/Base.php';
+
+/** Limits hold when many requests arrive at the same moment. Real processes on a real database, whichever one is under test. */
+class RaceTest extends Base
+{
+    private const AT_ONCE = 12;
+
+    private array $constants;
+    private string $file = '';
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->constants = ['DB_DRIVER' => DB_DRIVER, 'DB_NAME' => DB_NAME, 'DB_HOSTNAME' => DB_HOSTNAME, 'DB_USERNAME' => DB_USERNAME, 'DB_PASSWORD' => DB_PASSWORD, 'DB_PORT' => DB_PORT, 'PLUGINS_DIR' => PLUGINS_DIR];
+        if (DB_DRIVER === 'sqlite') { // the suite's own lives in memory, where no other process can reach it
+            $this->file = tempnam(sys_get_temp_dir(), 'lookout');
+            $this->constants['DB_FILENAME'] = $this->file;
+        }
+        $this->assertSame(['ready'], $this->race('prepare', 1));
+    }
+
+    protected function tearDown(): void
+    {
+        parent::tearDown();
+        foreach ($this->file === '' ? [] : ['', '-wal', '-shm'] as $end) {
+            @unlink($this->file . $end);
+        }
+    }
+
+    public function testNoLimitIsPassedAndNothingIsLost(): void
+    {
+        $added = array_filter($this->race('same'), static fn (string $r): bool => !str_contains($r, 'refused'));
+        $this->assertCount(1, $added, 'one address, one monitor');
+        $this->assertSame(1, $this->number("SELECT COUNT(*) FROM lookout_monitors WHERE host = 'same.example'"));
+
+        $answers = $this->race('add');
+        $this->assertCount(3, array_filter($answers, static fn (string $r): bool => str_starts_with($r, '{"id"')), implode(' ', $answers));
+        $this->assertCount(self::AT_ONCE - 3, array_filter($answers, static fn (string $r): bool => $r === '{"refused":"full"}'));
+        $this->assertSame(5, $this->number('SELECT COUNT(*) FROM lookout_monitors'));
+
+        $this->assertCount(3, array_keys($this->race('test'), 'null', true), 'three tests in a minute');
+
+        for ($i = 2; $i < Incidents::NOTES; ++$i) {
+            $this->pdo()->exec("INSERT INTO lookout_events (project_id, monitor_id, incident_id, at, kind, body) VALUES (1, 1, 1, 1, 'note', 'x')");
+        }
+        $this->assertCount(2, array_keys($this->race('note'), 'null', true), 'two notes were left');
+
+        $this->race('choice');
+        $saved = json_decode((string) $this->pdo()->query('SELECT settings FROM lookout_projects WHERE project_id = 1')->fetchColumn(), true);
+        $this->assertSame([false, true, false, 7, [7], [7 => 'dns'], 'vault://1/url'], [$saved['task'], $saved['email'], $saved['footfall'], $saved['stopped'], $saved['left'], $saved['refused'], $saved['hook']], 'nobody undoes another\'s choice');
+    }
+
+    /** @return list<string> what each process printed */
+    private function race(string $call, int $count = self::AT_ONCE): array
+    {
+        $at = microtime(true) + ($count > 1 ? 1.0 : 0);
+        $running = [];
+        for ($i = 0; $i < $count; ++$i) {
+            $task = json_encode(['constants' => $this->constants, 'at' => $at, 'now' => (int) $at, 'call' => $call, 'with' => $i]);
+            $process = proc_open([PHP_BINARY, __DIR__ . '/fixtures/racer.php', $task], [['file', '/dev/null', 'r'], ['pipe', 'w'], ['pipe', 'w']], $pipes, getcwd());
+            $running[] = [$process, $pipes];
+        }
+
+        return array_map(function (array $run): string {
+            $said = stream_get_contents($run[1][1]);
+            $wrong = stream_get_contents($run[1][2]);
+            $this->assertSame(0, proc_close($run[0]), $said . $wrong);
+
+            return $said;
+        }, $running);
+    }
+
+    private function number(string $sql): int
+    {
+        return (int) $this->pdo()->query($sql)->fetchColumn();
+    }
+
+    private function pdo(): PDO
+    {
+        return DB_DRIVER === 'sqlite' ? new PDO('sqlite:' . $this->file) : $this->container['db']->getConnection();
+    }
+}

@@ -5,6 +5,7 @@ namespace Kanboard\Plugin\Lookout\Model;
 use InvalidArgumentException;
 use JsonRPC\Exception\AccessDeniedException;
 use Kanboard\Core\Base;
+use Kanboard\Plugin\Lookout\Net\AddressGuard;
 
 /**
  * Everything a person or an agent can ask for, with the check on who is asking. The page, the API and the MCP tools all
@@ -16,6 +17,8 @@ final class Actions extends Base
     public const RANGES = ['24h' => 86400, '7d' => 7 * 86400, '30d' => 30 * 86400, '90d' => 90 * 86400];
     private const LONGEST = 1440;
     private const CHECKS_A_MINUTE = 10;
+    /** Seconds to look up the names in one paste. */
+    private const LOOKUP = 6;
 
     // --- Reading -----------------------------------------------------------------------------------------------------
 
@@ -124,14 +127,16 @@ final class Actions extends Base
         if ($monitor['paused_at'] !== null || $this->stops((int) $monitor['project_id']) !== []) {
             throw new InvalidArgumentException(e('Checks are paused here.'));
         }
-        $now = $this->now();
-        if ($this->db->table(Events::TABLE)->eq('monitor_id', $monitor['id'])->eq('kind', 'asked')->gt('at', $now - 60)->exists()) {
-            throw new InvalidArgumentException(e('Someone checked this less than a minute ago.'));
-        }
-        if ($this->db->table(Events::TABLE)->eq('kind', 'asked')->eq('user_id', $this->lookoutAccess->userId())->gt('at', $now - 60)->count() >= self::CHECKS_A_MINUTE) {
-            throw new InvalidArgumentException(e('That was %d checks in a minute. Wait a little.', self::CHECKS_A_MINUTE));
-        }
-        $this->lookoutEvents->add($monitor, 'asked', '', $now, $this->lookoutAccess->userId());
+        $this->lookoutTurns->take(function () use ($monitor): void {
+            $now = $this->now();
+            if ($this->db->table(Events::TABLE)->eq('monitor_id', $monitor['id'])->eq('kind', 'asked')->gt('at', $now - 60)->exists()) {
+                throw new InvalidArgumentException(e('Someone checked this less than a minute ago.'));
+            }
+            if ($this->db->table(Events::TABLE)->eq('kind', 'asked')->eq('user_id', $this->lookoutAccess->userId())->gt('at', $now - 60)->count() >= self::CHECKS_A_MINUTE) {
+                throw new InvalidArgumentException(e('That was %d checks in a minute. Wait a little.', self::CHECKS_A_MINUTE));
+            }
+            $this->lookoutEvents->add($monitor, 'asked', '', $now, $this->lookoutAccess->userId());
+        });
         $this->start([$monitor]);
 
         return $this->monitor($id) + ($this->lookoutAccess->isMcp() ? ['retry_after' => 30] : []);
@@ -147,6 +152,8 @@ final class Actions extends Base
             throw new InvalidArgumentException(Words::refused('many'));
         }
         $results = $made = [];
+        $urls = array_filter(array_map(static fn (string $l): ?string => Monitors::address(explode('|', mb_substr($l, 0, 2200), 2)[0]), $addresses));
+        $this->lookoutResolver->begin(microtime(true) + self::LOOKUP, AddressGuard::names($urls)); // all names at once
         foreach (array_values($addresses) as $line) {
             $added = $this->lookoutMonitors->add($project, mb_substr($line, 0, 2200), $this->now(), ['every' => self::every($every), 'user' => $this->lookoutAccess->userId()]);
             $result = isset($added['refused']) ? ['refused' => $added['refused'], 'reason' => Words::refused($added['refused'])] : [];
@@ -159,6 +166,7 @@ final class Actions extends Base
             }
             $results[] = $result;
         }
+        $this->lookoutResolver->end();
         if (!$this->lookoutAccess->isPage()) {
             $this->start($made); // the page asks for the first check itself, so the person isn't kept waiting
         }
@@ -188,7 +196,7 @@ final class Actions extends Base
             throw new InvalidArgumentException(e('Only one monitor at a time can be renamed.'));
         }
         foreach ($monitors as $monitor) {
-            $why = $this->lookoutMonitors->edit($monitor, $changes);
+            $why = $this->lookoutMonitors->edit($monitor, $changes, $this->lookoutAccess->userId());
             if ($why !== null) {
                 throw new InvalidArgumentException(Words::refused($why));
             }

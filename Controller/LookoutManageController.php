@@ -7,6 +7,7 @@ use JsonRPC\Exception\AccessDeniedException;
 use Kanboard\Controller\BaseController;
 use Kanboard\Core\Controller\AccessForbiddenException;
 use Kanboard\Plugin\Lookout\Model\Monitors;
+use Kanboard\Plugin\Lookout\Model\Secrets;
 use Kanboard\Plugin\Lookout\Model\Words;
 
 /** Adding, changing and quieting. For the project's managers. */
@@ -211,10 +212,11 @@ final class LookoutManageController extends BaseController
         $project = $this->posted();
         $this->needs('alerts', $project);
         $hook = trim($this->text('hook'));
-        if ($hook !== '' && preg_match('~^vault://[1-9][0-9]{0,17}/[^/@?#\s]{1,384}$~D', $hook) !== 1) {
-            $this->flash->failure(e('Put the webhook\'s address into Vault and paste its reference here. It looks like vault://12/password.'));
+        $why = $hook !== '' && !Secrets::isRef($hook) ? e('Put the webhook\'s address into Vault and paste its reference here. It looks like vault://12/password.') : $this->lookoutSecrets->lendHook($project, $this->lookoutAccess->userId(), $hook);
+        if ($why !== null) {
+            $this->flash->failure(in_array($why, Secrets::REFUSALS, true) ? Words::refused($why) : $why);
         } else {
-            $this->lookoutSettings->saveProject($project, ['task' => $this->sent('task') === '1', 'email' => $this->sent('email') === '1', 'hook' => $hook]);
+            $this->lookoutSettings->saveProject($project, ['task' => $this->sent('task') === '1', 'email' => $this->sent('email') === '1']);
             $this->flash->success(t('Saved.'));
         }
         $this->go('LookoutManageController', 'alerts', $project);

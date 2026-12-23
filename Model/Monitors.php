@@ -13,7 +13,7 @@ final class Monitors extends Base
     public const EVERY = [60, 300, 900, 3600];
     public const PASTE = 20;
     public const NAME = 80;
-    private const OPTIONS = ['method' => 'GET', 'expect' => '200-399', 'timeout' => 10, 'text' => '', 'headers' => []];
+    private const OPTIONS = ['method' => 'GET', 'expect' => '200-399', 'timeout' => 10, 'text' => '', 'headers' => [], 'lent' => []];
 
     /**
      * Adds one site from "address" or "address | name".
@@ -32,13 +32,6 @@ final class Monitors extends Base
         if (!$target['ok']) {
             return ['refused' => $target['why']];
         }
-        $known = $this->db->table(self::TABLE)->eq('project_id', $projectId)->eq('host', $target['host'])->eq('kind', 'web')->findAll();
-        foreach ($known as $monitor) {
-            if ($monitor['url'] === $target['url']) {
-                return ['refused' => 'watched', 'id' => (int) $monitor['id']];
-            }
-        }
-
         return $this->insert($projectId, [
             'kind' => 'web',
             'name' => Probe::clean(($with['name'] ?? '') !== '' ? $with['name'] : ($name !== '' ? $name : $target['host']), self::NAME),
@@ -97,8 +90,17 @@ final class Monitors extends Base
         $this->db->table(self::TABLE)->eq('id', $monitor['id'])->update($values);
     }
 
+    /** Follows a site to its new address. Its headers were lent for the old one and stay behind. */
+    public function move(array $monitor, string $url, string $host, int $now): void
+    {
+        $this->update($monitor, [
+            'url' => $url, 'host' => $host, 'options' => json_encode(['headers' => [], 'lent' => []] + self::options($monitor), JSON_THROW_ON_ERROR),
+            'state' => 'new', 'state_since' => $now, 'next_at' => $now, 'error' => null, 'checked_at' => null, 'cert_until' => null,
+        ]);
+    }
+
     /** A person's edits. Returns why one is refused, or null when all are saved. */
-    public function edit(array $monitor, array $changes): ?string
+    public function edit(array $monitor, array $changes, int $user = 0): ?string
     {
         $values = [];
         $options = self::options($monitor);
@@ -136,13 +138,25 @@ final class Monitors extends Base
             }
         }
         if (isset($changes['headers'])) {
-            $options['headers'] = [];
+            $by = $options['lent']['by'] ?? [];
+            $options['headers'] = $options['lent'] = [];
             foreach ((array) $changes['headers'] as $name => $ref) {
-                if (preg_match('/^[A-Za-z0-9-]{1,64}$/D', (string) $name) !== 1 || in_array(strtolower((string) $name), ['host', 'content-length', 'transfer-encoding', 'connection'], true)
-                    || preg_match('~^vault://[^\s]{1,200}$~D', (string) $ref) !== 1) {
+                $name = (string) $name;
+                $ref = (string) $ref;
+                if (preg_match('/^[A-Za-z0-9-]{1,64}$/D', $name) !== 1 || in_array(strtolower($name), ['host', 'content-length', 'transfer-encoding', 'connection'], true) || !Secrets::isRef($ref)) {
                     return 'headers';
                 }
-                $options['headers'][$name] = (string) $ref;
+                if (!str_starts_with($monitor['url'], 'https://')) {
+                    return 'headers_http';
+                }
+                // What is in use here already may stay. Anything new has to be this person's to lend.
+                $lent = Secrets::lent($monitor, $name, $ref);
+                $why = $lent ? null : $this->lookoutSecrets->refusal($user, $ref);
+                if ($why !== null) {
+                    return $why;
+                }
+                $options['headers'][$name] = $ref;
+                $options['lent'] = ['to' => Secrets::site($monitor['url']), 'by' => [$name => $lent ? $by[$name] : $user] + ($options['lent']['by'] ?? [])];
             }
             if (count($options['headers']) > 3) {
                 return 'headers';
@@ -161,7 +175,7 @@ final class Monitors extends Base
         $this->db->closeTransaction();
     }
 
-    /** @return array{method: string, expect: string, timeout: int, text: string, headers: array<string, string>} */
+    /** `lent` says for which site the headers are and who lent each. @return array{method: string, expect: string, timeout: int, text: string, headers: array<string, string>, lent: array{}|array{to: string, by: array<string, int>}} */
     public static function options(array $monitor): array
     {
         $saved = json_decode((string) $monitor['options'], true);
@@ -204,20 +218,30 @@ final class Monitors extends Base
 
     private function insert(int $projectId, array $values, int $now, array $with): array
     {
+        return $this->lookoutTurns->take(fn (): array => $this->insertNow($projectId, $values, $now, $with));
+    }
+
+    private function insertNow(int $projectId, array $values, int $now, array $with): array
+    {
+        if ($values['kind'] === 'web') {
+            foreach ($this->db->table(self::TABLE)->eq('project_id', $projectId)->eq('host', $values['host'])->eq('kind', 'web')->findAll() as $monitor) {
+                if ($monitor['url'] === $values['url']) {
+                    return ['refused' => 'watched', 'id' => (int) $monitor['id']];
+                }
+            }
+        }
         if ($this->db->table(self::TABLE)->eq('project_id', $projectId)->count() >= $this->lookoutSettings->limit('per_project')) {
             return ['refused' => 'full'];
         }
         if ($this->db->table(self::TABLE)->count() >= $this->lookoutSettings->limit('per_server')) {
             return ['refused' => 'server_full'];
         }
-        $this->db->startTransaction();
         $this->db->table(self::TABLE)->insert($values + [
             'project_id' => $projectId, 'options' => '{}', 'source' => $with['source'] ?? 'hand', 'source_id' => $with['source_id'] ?? null,
             'added_by' => $with['user'] ?? 0, 'created_at' => $now, 'state' => 'new', 'state_since' => $now, 'next_at' => $now,
         ]);
         $id = (int) $this->db->getLastId();
         $this->lookoutEvents->add(['id' => $id, 'project_id' => $projectId], 'added', $values['name'], $now, $with['user'] ?? 0);
-        $this->db->closeTransaction();
 
         return ['id' => $id];
     }

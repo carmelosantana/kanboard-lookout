@@ -309,6 +309,11 @@ final class PagesTest extends PagesTestCase
         $saved = $this->container['lookoutSettings']->project($this->project);
         $this->assertSame([false, true, 'vault://7/password'], [$saved['task'], $saved['email'], $saved['hook']]);
 
+        $this->closed = [8];
+        $this->post('LookoutManageController', 'saveAlerts', ['email' => '1', 'hook' => 'vault://8/password']);
+        $this->assertStringContainsString('open it in Vault yourself', $this->flash());
+        $this->assertSame('vault://7/password', $this->container['lookoutSettings']->project($this->project)['hook']);
+
         $this->assertTrue(json_decode($this->post('LookoutManageController', 'test', [], true, null, ['channel' => 'hook']), true)['ok']);
         $this->assertSame('https://hooks.example/7/password', $this->posts[0][0]);
         $this->assertSame('test', $this->posts[0][1]['event']);

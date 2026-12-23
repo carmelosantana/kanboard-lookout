@@ -20,9 +20,9 @@ $choice = function (string $name, array $values, int $now) use ($e): string {
             <p><label for="lk-text"><?= t('The page contains') ?></label><input type="text" id="lk-text" name="text" maxlength="256" value="<?= $e($options['text']) ?>" aria-describedby="lk-text-help"><small id="lk-text-help"><?= t('Optional. Catches a page that answers but is empty or broken.') ?></small></p>
             <p><label for="lk-timeout"><?= t('Seconds to answer') ?></label><input id="lk-timeout" name="timeout" type="number" min="1" max="30" value="<?= (int) $options['timeout'] ?>"></p>
             <p><label for="lk-method"><?= t('Ask for') ?></label><select id="lk-method" name="method"><option value="GET"><?= t('The page (GET)') ?></option><option value="HEAD"<?= $options['method'] === 'HEAD' ? ' selected' : '' ?>><?= t('Only its headers (HEAD)') ?></option></select></p>
-            <?php if ($vault || $options['headers'] !== []): ?>
+            <?php if (($vault && str_starts_with($m['url'], 'https://')) || $options['headers'] !== []): ?>
                 <fieldset><legend><?= t('Request headers') ?></legend>
-                    <small><?= t('For a site that needs a key. The value stays in Vault: share the entry with Lookout there and paste its reference.') ?></small>
+                    <small><?= t('For a site that needs a key. The value stays in Vault: share the entry with Lookout there and paste its reference. You can use entries that you can open yourself.') ?></small>
                     <?php foreach ([...array_map(null, array_keys($options['headers']), $options['headers']), ['', '']] as [$name, $ref]): ?>
                         <div class="lk-pair"><input type="text" name="header_name[]" value="<?= $e($name) ?>" placeholder="Authorization" aria-label="<?= t('Header name') ?>"><input type="text" name="header_ref[]" value="<?= $e($ref) ?>" placeholder="vault://12/password" aria-label="<?= t('Vault reference') ?>"></div>
                     <?php endforeach ?>

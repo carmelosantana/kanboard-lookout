@@ -18,9 +18,17 @@ final class Pool
     private const AHEAD = 200;
     /** Where the text a check looks for has to be. The rest of a page is never downloaded. */
     public const BODY_LIMIT = 65_536;
+    /** One check with all its redirects: bytes from the network, and bytes after unpacking. */
+    private const DOWNLOAD_LIMIT = 4 * self::BODY_LIMIT;
+    private const UNPACKED_LIMIT = 4 * self::BODY_LIMIT;
+    private const HEADER_LIMIT = self::BODY_LIMIT;
 
-    /** @param ?Closure(): bool $stopped the kill switch, read before every request */
-    public function __construct(private readonly ?Closure $stopped = null)
+    /**
+     * @param ?Closure(): bool $stopped the kill switch, read before every request
+     * @param ?Closure(array-key): bool $skip whether this one may no longer be asked, read before every request
+     * @param array<int, mixed> $extra more curl options, for a test's own server
+     */
+    public function __construct(private readonly ?Closure $stopped = null, private readonly ?Closure $skip = null, private readonly array $extra = [])
     {
     }
 
@@ -35,7 +43,7 @@ final class Pool
         $running = new SplObjectStorage();
         $busy = [];
         $ready = []; // [key, probe, options, address, whether it has asked before]
-        $results = [];
+        $results = $used = [];
 
         while (true) {
             while (count($running) < self::AT_ONCE) {
@@ -52,6 +60,9 @@ final class Pool
                         $probes = $ready = [];
                         break;
                     }
+                    if ($this->skip !== null && ($this->skip)($next[0])) {
+                        continue;
+                    }
                     if (!$next[4] && $deadline !== null && microtime(true) >= $deadline) {
                         $probes = [];
                         $ready = array_filter($ready, static fn (array $r): bool => $r[4]);
@@ -59,12 +70,16 @@ final class Pool
                     }
                     [$key, $probe, $options, $address] = $next;
                     $busy[$address] = ($busy[$address] ?? 0) + 1;
-                    $answer = (object) ['location' => '', 'body' => '', 'full' => false];
-                    $running[self::start($multi, $options, $answer)] = [$key, $probe, $address, $answer];
+                    $used[$key] ??= (object) ['headers' => 0, 'download' => 0, 'unpacked' => 0];
+                    $answer = (object) ['location' => '', 'body' => '', 'full' => false, 'download' => 0];
+                    $running[self::start($multi, $this->extra + $options, $answer, $used[$key])] = [$key, $probe, $address, $answer];
                 } elseif ($probes !== [] && count($ready) < self::AHEAD && ($deadline === null || microtime(true) < $deadline)) {
                     $key = array_key_first($probes);
                     $this->queue($key, $probes[$key], false, $ready, $results);
                     unset($probes[$key]);
+                    if ($deadline !== null && ($results[$key]['error'] ?? '') === 'dns' && microtime(true) >= $deadline) {
+                        unset($results[$key]); // the time was up, which says nothing about the name
+                    }
                 } else {
                     break;
                 }
@@ -106,22 +121,36 @@ final class Pool
         }
     }
 
-    private static function start(CurlMultiHandle $multi, array $options, object $kept): CurlHandle
+    private static function start(CurlMultiHandle $multi, array $options, object $kept, object $used): CurlHandle
     {
         $handle = curl_init();
         curl_setopt_array($handle, $options + [
-            CURLOPT_HEADERFUNCTION => static function ($handle, string $line) use ($kept): int {
+            CURLOPT_HEADERFUNCTION => static function ($handle, string $line) use ($kept, $used): int {
+                $used->headers += strlen($line);
+                if ($used->headers > self::HEADER_LIMIT) {
+                    return 0; // ends it
+                }
                 if (stripos($line, 'location:') === 0) {
                     $kept->location = substr(trim(substr($line, 9)), 0, 2048);
                 }
 
                 return strlen($line);
             },
-            CURLOPT_WRITEFUNCTION => static function ($handle, string $chunk) use ($kept): int {
+            CURLOPT_WRITEFUNCTION => static function ($handle, string $chunk) use ($kept, $used): int {
+                $used->unpacked += strlen($chunk);
                 $kept->body .= substr($chunk, 0, self::BODY_LIMIT - strlen($kept->body));
-                $kept->full = strlen($kept->body) >= self::BODY_LIMIT;
+                $kept->full = strlen($kept->body) >= self::BODY_LIMIT || $used->unpacked >= self::UNPACKED_LIMIT;
 
                 return $kept->full ? 0 : strlen($chunk); // 0 ends the download
+            },
+            // What was unpacked says nothing about what came in, so that is counted too.
+            CURLOPT_NOPROGRESS => false,
+            CURLOPT_XFERINFOFUNCTION => static function ($handle, int $size, int $now) use ($kept, $used): int {
+                $used->download += max(0, $now - $kept->download);
+                $kept->download = max($now, $kept->download);
+                $kept->full = $kept->full || $used->download >= self::DOWNLOAD_LIMIT;
+
+                return $used->download >= self::DOWNLOAD_LIMIT ? 1 : 0; // 1 ends it
             },
         ]);
         curl_multi_add_handle($multi, $handle);
@@ -134,7 +163,7 @@ final class Pool
         $until = strtotime((string) (curl_getinfo($handle, CURLINFO_CERTINFO)[0]['Expire date'] ?? ''));
 
         return [
-            'errno' => $errno === CURLE_WRITE_ERROR && $answer->full ? 0 : $errno,
+            'errno' => in_array($errno, [CURLE_WRITE_ERROR, CURLE_ABORTED_BY_CALLBACK], true) && $answer->full ? 0 : $errno,
             'verify' => (int) curl_getinfo($handle, CURLINFO_SSL_VERIFYRESULT),
             'status' => (int) curl_getinfo($handle, CURLINFO_RESPONSE_CODE),
             'seconds' => (float) curl_getinfo($handle, CURLINFO_TOTAL_TIME),

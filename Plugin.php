@@ -12,21 +12,27 @@ use Kanboard\Plugin\Lookout\Engine\Sweep;
 use Kanboard\Plugin\Lookout\Helper\LookoutHelper;
 use Kanboard\Plugin\Lookout\Net\AddressGuard;
 use Kanboard\Plugin\Lookout\Net\Outside;
+use Kanboard\Plugin\Lookout\Net\Resolver;
+use Kanboard\Plugin\Vault\Model\SwitchedSessionGuard;
 use Pimple\Container;
 
 class Plugin extends Base
 {
     public function initialize(): void
     {
-        foreach (['Settings', 'Events', 'Monitors', 'Incidents', 'Beats', 'Alerts', 'History', 'Words', 'Access', 'Actions', 'Sites', 'Overview'] as $name) {
+        foreach (['Settings', 'Events', 'Monitors', 'Incidents', 'Beats', 'Alerts', 'History', 'Words', 'Access', 'Secrets', 'Turns', 'Actions', 'Sites', 'Overview'] as $name) {
             $class = __NAMESPACE__ . '\\Model\\' . $name;
             $this->container['lookout' . $name] = static fn (Container $c): object => new $class($c);
         }
         $this->container['lookoutSweep'] = static fn (Container $c): Sweep => new Sweep($c);
-        $this->container['lookoutGuard'] = static fn (Container $c): AddressGuard => new AddressGuard($c['lookoutSettings']->ranges());
+        $this->container['lookoutGuard'] = static fn (Container $c): AddressGuard => new AddressGuard($c['lookoutSettings']->ranges(), $c['lookoutResolver']->of(...));
 
         // Everything that reaches outside this process, so a test can stand in for it.
         $this->container['lookoutOutside'] = static fn (Container $c): Outside => new Outside($c);
+        $this->container['lookoutResolver'] = static fn (): Resolver => new Resolver();
+        // Whether Vault lets this person open this entry. While an administrator acts as someone else, Vault says no.
+        $this->container['lookoutVault'] = static fn (Container $c): Closure => static fn (int $user, int $entry): bool =>
+            isset($c['vaultStore']) && !(new SwitchedSessionGuard($c))->isSwitched() && $c['vaultStore']->permission($user, 'entry', $entry) !== null;
         $this->container['lookoutClock'] = static fn (): Closure => time(...);
         $this->container['lookoutAgents'] = static fn (Container $c): Closure => static fn (int $user): bool =>
             isset($c['pluginLoader'], $c['pluginLoader']->getPlugins()['Agents']) && (new AgentTable($c))->isAgent($user);

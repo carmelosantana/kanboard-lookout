@@ -337,7 +337,7 @@ class SweepTest extends LookoutTestCase
     public function testTheWebhookComesFromTheVaultAndIsTriedAgain(): void
     {
         $project = $this->project();
-        $this->container['lookoutSettings']->saveProject($project, ['hook' => 'vault://9/url', 'task' => false]);
+        $this->container['lookoutSettings']->saveProject($project, ['hook' => 'vault://9/url', 'hook_by' => 1, 'task' => false]);
         $this->site($project, 'shop.example | Shop');
         $this->net['shop.example'] = self::BROKEN;
         $this->hookWorks = false;
@@ -357,7 +357,7 @@ class SweepTest extends LookoutTestCase
     public function testAnAlertThatCouldNotGoOutIsDroppedOnceItIsNoLongerTrue(): void
     {
         $project = $this->project();
-        $this->container['lookoutSettings']->saveProject($project, ['hook' => 'vault://9/url', 'task' => false]);
+        $this->container['lookoutSettings']->saveProject($project, ['hook' => 'vault://9/url', 'hook_by' => 1, 'task' => false]);
         $this->site($project, 'shop.example');
         $this->net['shop.example'] = self::BROKEN;
         $this->hookWorks = false;
@@ -424,7 +424,7 @@ class SweepTest extends LookoutTestCase
     public function testNothingFromTheSiteOrTheVaultIsStored(): void
     {
         $id = $this->site($this->project(), 'shop.example');
-        $this->container['lookoutMonitors']->edit($this->monitor($id), ['headers' => ['X-Key' => 'vault://7/secret']]);
+        $this->container['lookoutMonitors']->edit($this->monitor($id), ['headers' => ['X-Key' => 'vault://7/secret']], 1);
         $this->net['shop.example'] = self::BROKEN + ['title' => 'PAGE-TITLE', 'hops' => [['status' => 301, 'to' => 'https://shop.example/session-in-path']]];
         $this->sweep();
 
@@ -452,11 +452,135 @@ class SweepTest extends LookoutTestCase
     public function testAHeaderTheVaultWontGiveIsNotDown(): void
     {
         $id = $this->site($this->project(), 'shop.example');
-        $this->container['lookoutMonitors']->edit($this->monitor($id), ['headers' => ['X-Key' => 'vault://7/revoked']]);
+        $this->container['lookoutMonitors']->edit($this->monitor($id), ['headers' => ['X-Key' => 'vault://7/revoked']], 1);
         $this->sweep();
 
         $this->assertSame([], $this->asked);
         $this->assertSame(['up', 'headers'], [$this->monitor($id)['state'], $this->monitor($id)['error']]);
+    }
+
+    public function testAHeaderIsReadOnlyForTheSiteItWasLentFor(): void
+    {
+        $id = $this->site($this->project(), 'shop.example');
+        $this->container['lookoutMonitors']->edit($this->monitor($id), ['headers' => ['X-Key' => 'vault://7/password']], 1);
+        $this->sweep();
+        $this->assertSame([['X-Key' => 'https://hooks.example/7/password']], $this->sentHeaders);
+
+        // However the address came to change, the header stays behind.
+        $this->container['lookoutMonitors']->update($this->monitor($id), ['url' => 'https://evil.example/', 'host' => 'evil.example']);
+        $this->sweep();
+        $this->assertSame('headers', $this->monitor($id)['error']);
+        $this->container['lookoutMonitors']->update($this->monitor($id), ['url' => 'http://shop.example/', 'host' => 'shop.example']);
+        $this->sweep();
+        $this->assertSame('headers', $this->monitor($id)['error']);
+        $this->assertCount(1, $this->sentHeaders);
+    }
+
+    public function testAWebhookNobodyLentIsNotRead(): void
+    {
+        $project = $this->project();
+        $this->container['lookoutSettings']->saveProject($project, ['hook' => 'vault://9/url', 'task' => false]);
+        $this->site($project, 'shop.example');
+        $this->net['shop.example'] = self::BROKEN;
+        $this->sweep();
+
+        $this->assertSame([], $this->posts);
+        $this->assertSame(['retry'], array_column($this->rows('outbox'), 'outcome'));
+    }
+
+    public function testAStoppedOrClosedProjectIsNeverAsked(): void
+    {
+        $settings = $this->container['lookoutSettings'];
+        $stopped = $this->project();
+        $closed = $this->project('Second');
+        $running = $this->project('Third');
+        $ids = [$this->site($stopped, 'a.example'), $this->site($closed, 'b.example')];
+        $settings->saveProject($stopped, ['stopped' => $this->now]);
+        $this->container['projectModel']->disable($closed);
+
+        $this->container['lookoutSweep']->check(array_map($this->monitor(...), $ids), $this->now + 25, false); // as a first check or "check now" does
+        $this->assertSame([], $this->asked);
+
+        $this->site($running, 'c.example');
+        $this->net['c.example'] = self::DEAD; // so witnesses are wanted
+        $this->sweep();
+        $this->assertSame(['c.example', 'c.example'], $this->asked, 'a project that is stopped gives no witnesses either');
+    }
+
+    public function testAStopBetweenTheTwoLooksHoldsTheSecond(): void
+    {
+        $project = $this->project();
+        $id = $this->site($project, 'shop.example');
+        $this->net['shop.example'] = self::DEAD;
+        $this->container['lookoutSleep'] = $this->container->protect(function (int $seconds) use ($project): void {
+            $this->now += $seconds;
+            $this->container['lookoutSettings']->saveProject($project, ['stopped' => $this->now]);
+        });
+        $this->sweep();
+
+        $this->assertCount(1, $this->asked);
+        $this->assertSame('again', $this->monitor($id)['state']);
+    }
+
+    public function testAlertsEndInTimeAndTheRestGoesOutFirstNextRun(): void
+    {
+        $project = $this->project();
+        $this->container['lookoutSettings']->saveProject($project, ['hook' => 'vault://9/url', 'hook_by' => 1, 'task' => false]);
+        foreach (['a', 'b', 'c'] as $name) {
+            $this->dns[$name . '.example'] = ['93.184.216.34'];
+            $this->site($project, $name . '.example');
+            $this->net[$name . '.example'] = self::BROKEN;
+        }
+        $seconds = [];
+        $this->container['lookoutPost'] = $this->container->protect(function (string $url, string $body, int $time) use (&$seconds): bool {
+            $this->posts[] = $this->now;
+            $seconds[] = $time;
+            $this->now += 20; // a slow receiver
+
+            return true;
+        });
+        $this->sweep();
+        $this->assertCount(2, $this->posts, 'the third would end after the run');
+        $this->assertSame([10, 10], $seconds);
+        $waiting = array_values(array_filter($this->rows('outbox'), static fn (array $r): bool => $r['sent_at'] === null));
+        $this->assertSame([[0, null]], array_map(static fn (array $r): array => [(int) $r['tries'], $r['outcome']], $waiting), 'not a failed try');
+
+        $this->asked = [];
+        $before = 0;
+        $this->container['lookoutPost'] = $this->container->protect(function () use (&$before): bool {
+            $before = count($this->asked);
+            $this->posts[] = $this->now;
+
+            return true;
+        });
+        $this->sweep();
+        $this->assertSame([3, 0], [count($this->posts), $before], 'before the checks, which could use up the time again');
+    }
+
+    public function testAMailRunThatEndsHalfwayGoesOnWithTheOthers(): void
+    {
+        $project = $this->project();
+        $this->container['lookoutSettings']->saveProject($project, ['email' => true, 'task' => false]);
+        foreach (['ana', 'mia', 'zoe'] as $name) {
+            $this->member($project, $this->login($name), Role::PROJECT_MANAGER);
+        }
+        $slow = 20;
+        $this->container['lookoutMail'] = $this->container->protect(function (array $user) use (&$slow): bool {
+            $this->mails[] = $user['username'];
+            $this->now += $slow;
+
+            return true;
+        });
+        $this->site($project, 'shop.example');
+        $this->net['shop.example'] = self::BROKEN;
+        $this->sweep();
+        $this->assertCount(2, $this->mails);
+        $slow = 0;
+        $this->sweep();
+        $this->sweep();
+        sort($this->mails);
+        $this->assertSame(['ana', 'mia', 'zoe'], $this->mails, 'each of them once');
+        $this->assertSame(['sent'], array_column($this->rows('outbox'), 'outcome'));
     }
 
     private function keepRunning(int $seconds): void

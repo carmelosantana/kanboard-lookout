@@ -51,7 +51,12 @@ Managers choose for each project where alerts go, under **Alerts**.
 | Email | The project's managers get a mail. |
 | Webhook | A message to Slack, Discord or your own service. Its address stays in Vault and Lookout keeps only the reference. |
 
-Each piece of news is sent once on each channel. Above 20 messages an hour in a project, the rest go out together.
+Vault entries for the webhook and for request headers have to be shared with Lookout, and you can only use one that you
+can open in Vault yourself. A header is sent over https only, to the site it was set for. When a website moves to
+another domain in Footfall, Lookout follows it without the headers, so set them again.
+
+Each piece of news is sent once on each channel. What a run has no time for goes out first in the next one. Above 20
+messages an hour in a project, the rest go out together.
 Lookout doesn't post in AgentChat, because AgentChat has no sender for another plugin yet.
 
 ## Who may do what
@@ -69,8 +74,9 @@ Lookout doesn't post in AgentChat, because AgentChat has no sender for another p
 An agent also needs the project role of the row, like anyone else.
 
 Administrators find the switches and limits in **Settings → Lookout**: stop the checks, the alerts, one channel or one
-project, set how much is kept, and open private address ranges. All private ranges are closed until then. The server's
-own addresses, cloud metadata addresses and every port except 80, 443, 8080 and 8443 stay closed always.
+project, set how much is kept, and open private address ranges. All private ranges are closed until then. Always
+closed are loopback, the server's own private addresses, cloud metadata addresses and every port except 80, 443, 8080
+and 8443. A website that shares the server's public address can be watched on ports 80 and 443.
 
 ## API
 
@@ -101,6 +107,9 @@ With McpServer 0.7.0 or later:
 By default 50 monitors in a project, 200 on the server and 100 checks a minute. In a test, 100 sites that take half a
 second to answer were checked in 4 seconds. With 20 of them not answering at all, the run took 43 seconds, second look
 included. When more is due than fits, every project gets its turn and the rest follow in the next minute.
+
+A check reads the first 64 KB of a page and stops there. Names are looked up through the servers in `/etc/resolv.conf`
+and get three seconds.
 
 Lookout runs on the server it lives on. When that server is down, nobody watches. Point a second service at your
 Kanboard if you need to know that too.

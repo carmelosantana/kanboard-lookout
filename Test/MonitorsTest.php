@@ -75,11 +75,11 @@ class MonitorsTest extends LookoutTestCase
     public function testEditsAreCheckedAndASecretIsNeverStored(): void
     {
         $id = $this->site($this->project(), 'shop.example');
-        $edit = fn (array $changes): ?string => $this->container['lookoutMonitors']->edit($this->monitor($id), $changes);
+        $edit = fn (array $changes): ?string => $this->container['lookoutMonitors']->edit($this->monitor($id), $changes, 1);
 
         $this->assertNull($edit(['name' => 'Shop', 'every' => '300', 'expect' => '200, 301-302', 'timeout' => 99, 'text' => 'Basket', 'method' => 'HEAD', 'headers' => ['X-Key' => 'vault://7/password']]));
         $this->assertSame(['Shop', 300], [$this->monitor($id)['name'], (int) $this->monitor($id)['every_s']]);
-        $this->assertSame(['method' => 'HEAD', 'expect' => '200,301-302', 'timeout' => 30, 'text' => 'Basket', 'headers' => ['X-Key' => 'vault://7/password']], Monitors::options($this->monitor($id)));
+        $this->assertSame(['method' => 'HEAD', 'expect' => '200,301-302', 'timeout' => 30, 'text' => 'Basket', 'headers' => ['X-Key' => 'vault://7/password'], 'lent' => ['to' => 'https://shop.example:443', 'by' => ['X-Key' => 1]]], Monitors::options($this->monitor($id)));
 
         foreach (['name' => ' ', 'every' => 61, 'expect' => '200-', 'text' => str_repeat('x', 257)] as $field => $value) {
             $this->assertSame($field, $edit([$field => $value]));
@@ -87,6 +87,48 @@ class MonitorsTest extends LookoutTestCase
         $this->assertSame('headers', $edit(['headers' => ['X-Key' => 'hunter2']]), 'a secret typed in the open is refused');
         $this->assertSame('headers', $edit(['headers' => ['Host' => 'vault://7/password']]));
         $this->assertStringNotContainsString('hunter2', json_encode($this->rows('monitors')));
+    }
+
+    public function testOnlyWhoCanOpenAnEntryMayLendIt(): void
+    {
+        $project = $this->project();
+        $id = $this->site($project, 'shop.example');
+        $edit = fn (array $headers, int $user): ?string => $this->container['lookoutMonitors']->edit($this->monitor($id), ['headers' => $headers], $user);
+        $this->closed = [42];
+
+        $this->assertSame('vault_entry', $edit(['X-Key' => 'vault://42/password'], 5));
+        $this->assertSame('vault_entry', $edit(['X-Key' => 'vault://7/password'], 0), 'nobody is nobody');
+        $this->assertSame([], Monitors::options($this->monitor($id))['headers']);
+        $this->assertNull($edit(['X-Key' => 'vault://7/password'], 5));
+
+        $this->closed = [42, 7]; // someone who can't open entry 7 saves the same form
+        $this->assertNull($edit(['X-Key' => 'vault://7/password'], 6));
+        $this->assertSame(['X-Key' => 5], Monitors::options($this->monitor($id))['lent']['by']);
+        $this->assertSame('vault_entry', $edit(['X-Other' => 'vault://7/password'], 6), 'but not for another use');
+        $this->assertSame('vault_entry', $edit(['X-Key' => 'vault://7/username'], 6));
+
+        $plain = $this->site($project, 'http://plain.example');
+        $this->assertSame('headers_http', $this->container['lookoutMonitors']->edit($this->monitor($plain), ['headers' => ['X-Key' => 'vault://1/password']], 5));
+
+        unset($this->container['vaultSecrets']);
+        $this->assertSame('vault_off', $edit(['X-New' => 'vault://1/password'], 5));
+    }
+
+    public function testTheWebhookIsLentToOneProject(): void
+    {
+        $secrets = $this->container['lookoutSecrets'];
+        [$one, $two] = [$this->project(), $this->project('Second')];
+        $this->assertNull($secrets->lendHook($one, 5, 'vault://9/url'));
+        $this->assertSame('https://hooks.example/9/url', $secrets->hook($one));
+
+        $this->closed = [9];
+        $this->assertNull($secrets->lendHook($one, 6, 'vault://9/url'), 'saving the same form again changes nothing');
+        $this->assertSame(5, $this->container['lookoutSettings']->project($one)['hook_by']);
+        $this->assertSame('vault_entry', $secrets->lendHook($two, 6, 'vault://9/url'));
+        $this->assertSame('', $this->container['lookoutSettings']->project($two)['hook']);
+        $this->assertNull($secrets->lendHook($one, 6, ''));
+        $this->expectException(\UnexpectedValueException::class);
+        $secrets->hook($one);
     }
 
     public function testTheStatusNeverClaimsMoreThanWasChecked(): void
@@ -122,7 +164,7 @@ class MonitorsTest extends LookoutTestCase
         $settings->saveProject($project, ['email' => '1', 'unknown' => 'x']);
         $settings->saveProject($project, ['footfall' => '0']);
 
-        $this->assertSame(['footfall' => false, 'task' => true, 'email' => true, 'hook' => '', 'stopped' => 0, 'left' => [], 'refused' => []], $settings->project($project));
+        $this->assertSame(['footfall' => false, 'task' => true, 'email' => true, 'hook' => '', 'hook_by' => 0, 'stopped' => 0, 'left' => [], 'refused' => []], $settings->project($project));
     }
 
     public function testOnlyPrivateRangesCanBeOpened(): void

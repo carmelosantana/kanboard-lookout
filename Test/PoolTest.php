@@ -3,13 +3,16 @@
 namespace Kanboard\Plugin\Lookout\Test;
 
 use Kanboard\Plugin\Lookout\Net\AddressGuard;
+use Kanboard\Plugin\Lookout\Net\Outside;
 use Kanboard\Plugin\Lookout\Net\Pool;
 use Kanboard\Plugin\Lookout\Net\Probe;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 require_once __DIR__ . '/../Net/AddressGuard.php';
 require_once __DIR__ . '/../Net/Probe.php';
 require_once __DIR__ . '/../Net/Pool.php';
+require_once __DIR__ . '/../Net/Outside.php';
 
 /** The pool against a real server on this machine. */
 class PoolTest extends TestCase
@@ -32,7 +35,7 @@ class PoolTest extends TestCase
 
     public function testReadsRealAnswers(): void
     {
-        $results = $this->check(['ok' => ['/ok'], 'moved' => ['/moved'], 'broken' => ['/broken'], 'metadata' => ['/metadata']]);
+        $results = $this->check(['ok' => ['/ok', ['text' => 'Fine']], 'moved' => ['/moved'], 'broken' => ['/broken'], 'metadata' => ['/metadata']]);
 
         $this->assertSame([true, 200], [$results['ok']['ok'], $results['ok']['status']]);
         $this->assertGreaterThanOrEqual(0, $results['ok']['ms']);
@@ -63,9 +66,8 @@ class PoolTest extends TestCase
         $socket = stream_socket_server('tcp://127.0.0.1:0');
         $port = (int) substr(strrchr(stream_socket_get_name($socket, false), ':'), 1);
         fclose($socket);
-        $guard = new AddressGuard(['127.0.0.0/8'], null, [$port]);
 
-        $this->assertSame('connect', (new Pool())->run([new Probe(['url' => "http://127.0.0.1:$port/"], $guard)])[0]['error']);
+        $this->assertSame('connect', $this->pool(port: $port)->run([$this->probe('/')])[0]['error']);
     }
 
     public function testReadsOnlyTheStartOfABigPage(): void
@@ -79,17 +81,70 @@ class PoolTest extends TestCase
 
     public function testWorkPastTheDeadlineIsLeftUnchecked(): void
     {
-        $results = (new Pool())->run([$this->probe('/slow/300'), $this->probe('/slow/300'), $this->probe('/ok')], microtime(true) + 0.1);
+        $results = $this->pool()->run([$this->probe('/slow/300'), $this->probe('/slow/300'), $this->probe('/ok')], microtime(true) + 0.1);
 
         $this->assertSame([0, 1], array_keys($results), 'started work finishes, and the rest has no result');
+    }
+
+    /** @return iterable<string, array{string, bool}> */
+    public static function floods(): iterable
+    {
+        yield 'a small download that unpacks to a big page' => ['/bomb', true];
+        yield 'a download that unpacks to nothing' => ['/hollow', true];
+        yield 'headers without end' => ['/headers', false];
+        yield 'big pages behind redirects' => ['/chain/0', true];
+    }
+
+    #[DataProvider('floods')]
+    public function testAFloodIsCutOff(string $path, bool $ok): void
+    {
+        $before = memory_get_peak_usage();
+        $result = $this->check([[$path, ['timeout' => 10]]])[0];
+
+        $this->assertSame([$ok, $ok ? null : 'dropped'], [$result['ok'], $result['error']]);
+        $this->assertLessThan(2_000, $result['ms'], 'ended by size, not by the clock');
+        $this->assertLessThan(3_000_000, memory_get_peak_usage() - $before);
+    }
+
+    public function testAWebhooksAnswerIsNeitherKeptNorReadToTheEnd(): void
+    {
+        $send = static fn (string $path): bool => Outside::send(self::guard()->check('http://site.example' . $path), '{}', 5, [CURLOPT_CONNECT_TO => ['::127.0.0.1:' . self::$port]]);
+
+        $this->assertTrue($send('/ok'));
+        $this->assertFalse($send('/broken'));
+        $this->assertFalse($send('/moved'), 'a redirect is not followed');
+        $began = microtime(true);
+        $this->assertTrue($send('/endless'), 'it was accepted, whatever comes after');
+        $this->assertFalse($send('/headers'));
+        $this->assertLessThan(2, microtime(true) - $began);
+    }
+
+    public function testAProjectThatStopsLosesOnlyItsOwnChecks(): void
+    {
+        $results = $this->pool(skip: static fn (int $key): bool => $key === 1)->run([$this->probe('/ok'), $this->probe('/ok'), $this->probe('/ok')]);
+
+        $this->assertSame([0, 2], array_keys($results));
+    }
+
+    public function testANameThatCanNotBeLookedUpInTimeIsNotAnAnswer(): void
+    {
+        $guard = new AddressGuard([], static function (): array {
+            usleep(150_000);
+
+            return [];
+        }, own: []);
+        $slow = static fn (): Probe => new Probe(['url' => 'http://slow.example/'], $guard);
+
+        $this->assertSame([], $this->pool()->run([$slow(), $slow()], microtime(true) + 0.1));
+        $this->assertSame('dns', $this->pool()->run([$slow()], microtime(true) + 5)[0]['error']);
     }
 
     public function testTheKillSwitchIsReadBeforeEveryRequest(): void
     {
         $asked = 0;
-        $results = (new Pool(static function () use (&$asked): bool {
+        $results = $this->pool(static function () use (&$asked): bool {
             return ++$asked > 1;
-        }))->run([$this->probe('/ok'), $this->probe('/ok'), $this->probe('/ok')]);
+        })->run([$this->probe('/ok'), $this->probe('/ok'), $this->probe('/ok')]);
 
         $this->assertCount(1, $results);
     }
@@ -97,9 +152,9 @@ class PoolTest extends TestCase
     public function testAStopHalfwayThroughARedirectLeavesNoVerdict(): void
     {
         $asked = 0;
-        $results = (new Pool(static function () use (&$asked): bool {
+        $results = $this->pool(static function () use (&$asked): bool {
             return ++$asked > 1;
-        }))->run([$this->probe('/moved')]);
+        })->run([$this->probe('/moved')]);
 
         $this->assertSame([], $results);
     }
@@ -107,12 +162,22 @@ class PoolTest extends TestCase
     /** @param array<array{0: string, 1?: array}> $paths */
     private function check(array $paths): array
     {
-        return (new Pool())->run(array_map(fn (array $p): Probe => $this->probe($p[0], $p[1] ?? []), $paths));
+        return $this->pool()->run(array_map(fn (array $p): Probe => $this->probe($p[0], $p[1] ?? []), $paths));
+    }
+
+    /** This machine is never called, so the site gets a public address and curl is told where it really is. */
+    private function pool(?\Closure $stopped = null, ?\Closure $skip = null, ?int $port = null): Pool
+    {
+        return new Pool($stopped, $skip, [CURLOPT_CONNECT_TO => ['::127.0.0.1:' . ($port ?? self::$port)]]);
     }
 
     private function probe(string $path, array $spec = []): Probe
     {
-        // The fixture sits on a private address, which a text check refuses, so its rules are in ProbeTest.
-        return new Probe($spec + ['url' => 'http://127.0.0.1:' . self::$port . $path], new AddressGuard(['127.0.0.0/8'], null, [self::$port, 80]));
+        return new Probe($spec + ['url' => 'http://site.example' . $path], self::guard());
+    }
+
+    private static function guard(): AddressGuard
+    {
+        return new AddressGuard([], static fn (): array => ['93.184.215.14'], own: []);
     }
 }

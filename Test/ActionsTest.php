@@ -145,7 +145,7 @@ class ActionsTest extends LookoutTestCase
 
     public function testNoReplyHoldsASecret(): void
     {
-        $this->container['lookoutMonitors']->edit($this->monitor($this->id), ['headers' => ['X-Key' => 'vault://7/password']]);
+        $this->container['lookoutMonitors']->edit($this->monitor($this->id), ['headers' => ['X-Key' => 'vault://7/password']], 1);
         $this->container['lookoutSettings']->saveProject($this->project, ['hook' => 'vault://9/url']);
         $made = $this->container['lookoutMonitors']->addBeat($this->project, 'Backup', 3600, 600, $this->now);
         $this->actAs($this->users['admin']);

@@ -12,7 +12,7 @@ final class Judge
     /** A failure this soon after a recovery belongs to the same incident. */
     public const FLAP = 600;
     /** We did not ask, so the site is neither up nor down. */
-    public const REFUSED = ['unchecked', 'headers', 'invalid', 'port', 'private', 'blocked', 'text_private'];
+    public const REFUSED = ['unchecked', 'headers', 'invalid', 'port', 'private', 'blocked', 'text_private', 'headers_http'];
     /** Nothing came back, which can also be our own network. */
     private const SILENT = ['timeout', 'connect', 'dns', 'tls', 'dropped'];
 

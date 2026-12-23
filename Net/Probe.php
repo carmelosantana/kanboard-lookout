@@ -17,7 +17,7 @@ final class Probe
 {
     public const MAX_REDIRECTS = 5;
     public const ERRORS = [
-        'invalid', 'port', 'dns', 'private', 'blocked', 'downgrade', 'redirects', 'text_private', // refused before asking
+        'invalid', 'port', 'dns', 'private', 'blocked', 'downgrade', 'redirects', 'text_private', 'headers_http', // refused before asking
         'timeout', 'connect', 'tls', 'cert', 'cert_expired', 'cert_name', 'dropped', // no answer
         'status', 'text', // an answer that does not count as up
     ];
@@ -67,10 +67,13 @@ final class Probe
             return $this->stop('timeout');
         }
 
-        // Once a redirect has left the site, its headers are gone for good.
+        // Once a redirect has left the site, its headers are gone for good. They come from Vault and never go out in the clear.
         $origin = $target['scheme'] . '://' . $target['host'] . ':' . $target['port'];
         $this->origin = $this->origin === '' ? $origin : $this->origin;
         $this->away = $this->away || $origin !== $this->origin;
+        if (!$this->away && ($this->spec['headers'] ?? []) !== [] && $target['scheme'] !== 'https') {
+            return $this->stop('headers_http');
+        }
         $this->target = $target;
 
         $headers = ['Accept: text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8'];

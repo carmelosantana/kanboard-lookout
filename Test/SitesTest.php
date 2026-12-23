@@ -3,6 +3,7 @@
 namespace Kanboard\Plugin\Lookout\Test;
 
 use Kanboard\Core\Security\Role;
+use Kanboard\Plugin\Lookout\Model\Monitors;
 
 require_once __DIR__ . '/LookoutTestCase.php';
 
@@ -80,6 +81,24 @@ class SitesTest extends LookoutTestCase
 
         $this->assertCount(1, $this->rows('monitors'));
         $this->assertSame('https://new.example/', $this->rows('monitors')[0]['url']);
+    }
+
+    public function testAHeaderStaysBehindWhenTheSiteMoves(): void
+    {
+        $project = $this->project();
+        $this->found($project, 1, 'old.example');
+        $this->sweep();
+        $id = (int) $this->rows('monitors')[0]['id'];
+        $this->container['lookoutMonitors']->edit($this->monitor($id), ['text' => 'Welcome', 'headers' => ['X-Key' => 'vault://7/password']], 1);
+        $this->sweep(after: 300);
+        $this->assertCount(1, $this->sentHeaders);
+
+        $this->footfall[0]['domain'] = 'new.example';
+        $this->sweep();
+        $this->assertCount(1, $this->sentHeaders, 'nothing from Vault reaches the new address');
+        $options = Monitors::options($this->monitor($id));
+        $this->assertSame([[], [], 'Welcome'], [$options['headers'], $options['lent'], $options['text']]);
+        $this->assertSame('up', $this->monitor($id)['state']);
     }
 
     public function testTheProjectAndTheServerCanSwitchItOff(): void
