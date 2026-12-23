@@ -20,8 +20,6 @@ final class Actions extends Base
     /** First checks right away, enough for two full pastes. The next run does the rest. */
     private const FIRST_A_MINUTE = 40;
     private const LOOKUPS_A_MINUTE = 30;
-    /** Kept to count them, and news to nobody. */
-    private const QUIET = ['asked', 'first', 'lookup'];
     /** Seconds to look up the names in one paste. */
     private const LOOKUP = 6;
 
@@ -92,7 +90,7 @@ final class Actions extends Base
         $open = $this->db->table(Incidents::TABLE)->eq('project_id', $project)->isNull('ended_at')->exists();
 
         return [
-            'changes' => array_map($this->eventView(...), array_values(array_filter($rows, static fn (array $e): bool => !in_array($e['kind'], self::QUIET, true)))),
+            'changes' => array_map($this->eventView(...), $rows),
             'cursor' => $rows === [] ? $cursor : (int) end($rows)['id'], 'more' => $more, 'retry_after' => $open ? 30 : 60,
         ];
     }
@@ -134,13 +132,12 @@ final class Actions extends Base
         }
         $this->lookoutTurns->take(function () use ($monitor): void {
             $now = $this->now();
-            if ($this->db->table(Events::TABLE)->eq('monitor_id', $monitor['id'])->eq('kind', 'asked')->gt('at', $now - 60)->exists()) {
+            if ($this->lookoutTurns->counted('asked', (int) $monitor['id'], 60, $now)) {
                 throw new InvalidArgumentException(e('Someone checked this less than a minute ago.'));
             }
-            if ($this->lately('asked') >= self::CHECKS_A_MINUTE) {
+            if (!$this->lookoutTurns->count('asked', $this->lookoutAccess->userId(), self::CHECKS_A_MINUTE, $now, (int) $monitor['id'])) {
                 throw new InvalidArgumentException(e('That was %d checks in a minute. Wait a little.', self::CHECKS_A_MINUTE));
             }
-            $this->lookoutEvents->add($monitor, 'asked', '', $now, $this->lookoutAccess->userId());
         });
         $this->start([$monitor]);
 
@@ -156,7 +153,7 @@ final class Actions extends Base
         if (!is_array($addresses) || $addresses === [] || count($addresses) > Monitors::PASTE || array_filter($addresses, is_string(...)) !== $addresses) {
             throw new InvalidArgumentException(Words::refused('many'));
         }
-        $this->countLookup($project);
+        $this->countLookup();
         $results = $made = [];
         $urls = array_filter(array_map(static fn (string $l): ?string => Monitors::address(explode('|', mb_substr($l, 0, 2200), 2)[0]), $addresses));
         $this->lookoutResolver->begin(microtime(true) + self::LOOKUP, AddressGuard::names($urls)); // all names at once
@@ -260,37 +257,20 @@ final class Actions extends Base
     // --- Shared ------------------------------------------------------------------------------------------------------
 
     /** Adding sites waits for name servers, so one person can't do it without end. */
-    public function countLookup(int $project): void
+    public function countLookup(): void
     {
-        $this->lookoutTurns->take(function () use ($project): void {
-            if ($this->lately('lookup') >= self::LOOKUPS_A_MINUTE) {
-                throw new InvalidArgumentException(e('That was a lot at once. Wait a minute.'));
-            }
-            $this->lookoutEvents->add(['id' => 0, 'project_id' => $project], 'lookup', '', $this->now(), $this->lookoutAccess->userId());
-        });
+        if (!$this->lookoutTurns->take(fn (): bool => $this->lookoutTurns->count('lookup', $this->lookoutAccess->userId(), self::LOOKUPS_A_MINUTE, $this->now()))) {
+            throw new InvalidArgumentException(e('That was a lot at once. Wait a minute.'));
+        }
     }
 
     /** Of these new monitors, the ones this request may check itself: nobody began yet, and it isn't too many. @return list<array> */
     private function claim(array $monitors): array
     {
-        return $monitors === [] ? [] : $this->lookoutTurns->take(function () use ($monitors): array {
-            $left = self::FIRST_A_MINUTE - $this->lately('first');
-            $mine = [];
-            foreach ($monitors as $monitor) {
-                if (count($mine) < $left && !$this->db->table(Events::TABLE)->eq('monitor_id', $monitor['id'])->eq('kind', 'first')->exists()) {
-                    $this->lookoutEvents->add($monitor, 'first', '', $this->now(), $this->lookoutAccess->userId());
-                    $mine[] = $monitor;
-                }
-            }
+        $now = $this->now();
 
-            return $mine;
-        });
-    }
-
-    /** How often this person did it in the last minute. */
-    private function lately(string $kind): int
-    {
-        return $this->db->table(Events::TABLE)->eq('kind', $kind)->eq('user_id', $this->lookoutAccess->userId())->gt('at', $this->now() - 60)->count();
+        return $monitors === [] ? [] : $this->lookoutTurns->take(fn (): array => array_values(array_filter($monitors, fn (array $m): bool => !$this->lookoutTurns->counted('first', (int) $m['id'], 3600, $now)
+            && $this->lookoutTurns->count('first', $this->lookoutAccess->userId(), self::FIRST_A_MINUTE, $now, (int) $m['id']))));
     }
 
     /** Every id is checked before anything changes. @return non-empty-list<array> */

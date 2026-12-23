@@ -24,19 +24,21 @@ final class Sites extends Base
             return;
         }
         $ids = array_map(static fn (array $p): int => (int) $p['id'], $this->projectModel->getAllByStatus(1));
-        sort($ids);
-        $after = $this->lookoutSettings->kept('sites_after');
-        foreach ([...array_filter($ids, static fn (int $id): bool => $id > $after), ...array_filter($ids, static fn (int $id): bool => $id <= $after)] as $id) {
-            if (!$this->syncProject($id, $now, $deadline)) {
-                $this->lookoutSettings->keep('sites_after', $id);
+        rsort($ids); // downwards, so a project made since the last run waits until all older ones had their turn
+        $last = $after = $this->lookoutSettings->kept('sites_after');
+        foreach ([...array_filter($ids, static fn (int $id): bool => $id < $after), ...array_filter($ids, static fn (int $id): bool => $id >= $after)] as $id) {
+            $done = $this->syncProject($id, $now, $deadline);
+            if ($done !== true) {
+                $this->lookoutSettings->keep('sites_after', $done === false ? $id : $last);
 
                 return;
             }
+            $last = $id;
         }
     }
 
-    /** @return bool whether there was time for all of it */
-    private function syncProject(int $project, int $now, int $deadline): bool
+    /** @return ?bool whether there was time for all of it, or null when there was none left to begin */
+    private function syncProject(int $project, int $now, int $deadline): ?bool
     {
         $settings = $this->lookoutSettings->project($project);
         if (!$settings['footfall']) {
@@ -46,6 +48,9 @@ final class Sites extends Base
         $retry = $now >= $settings['retry'];
         $sites = $this->found($project);
         $new = array_filter($sites, static fn (array $s): bool => in_array($s['state'], ['moved', 'ready', 'refused'], true) && ($retry || !isset($refused[$s['id']])));
+        if ($new !== [] && ($this->lookoutClock)() >= $deadline) {
+            return null;
+        }
         if ($new !== []) {
             $this->lookoutResolver->begin(min((float) $deadline, microtime(true) + self::LOOKUP), AddressGuard::names(array_map(static fn (array $s): string => 'https://' . $s['domain'], $new)));
         }

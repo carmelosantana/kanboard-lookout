@@ -192,7 +192,6 @@ class ActionsTest extends LookoutTestCase
         $a = $this->container['lookoutActions'];
         $this->container['lookoutSettings']->saveLimits(['per_project' => 100]);
         $this->container['memoryCache']->flush();
-        $cursor = $a->changes($this->project, 0)['cursor'];
         $id = $this->site($this->project, 'slow.example', [], true);
         $this->net['slow.example'] = null; // still on its way
         $this->asked = [];
@@ -210,7 +209,6 @@ class ActionsTest extends LookoutTestCase
         $a->remove(array_slice($ids, 0, 20));
         $a->first([$ids[44]]);
         $this->assertCount(40, $this->asked, 'removing them gives nothing back');
-        $this->assertSame([], array_intersect(['first', 'lookup'], array_column($a->changes($this->project, $cursor)['changes'], 'kind')), 'and it is news to nobody');
         $this->now += 61;
         $a->first([$ids[44]]);
         $this->assertCount(41, $this->asked);
@@ -226,6 +224,39 @@ class ActionsTest extends LookoutTestCase
         $this->assertRefused(fn () => $a->create($this->project, ['http://10.0.0.1/']));
         $this->now += 61;
         $a->create($this->project, ['http://10.0.0.1/']);
+    }
+
+    public function testANewProjectBringsNoNewLimits(): void
+    {
+        $person = $this->login('pat');
+        $this->actAs($person);
+        $a = $this->container['lookoutActions'];
+        $this->container['lookoutPost'] = $this->container->protect(static fn (): bool => true);
+        $done = ['asked' => 0, 'first' => 0, 'lookup' => 0, 'test' => 0];
+        for ($round = 0; $round < 5; ++$round) {
+            $project = $this->project("Own $round");
+            $this->member($project, $person, Role::PROJECT_MANAGER);
+            $this->container['lookoutSettings']->saveProject($project, ['hook' => 'vault://1/url', 'hook_by' => $person]);
+            for ($i = 0; $i < 12; ++$i) {
+                $id = $this->site($project, "s$i.example", [], true);
+                $this->net["s$i.example"] = null;
+                $before = count($this->asked);
+                $a->first([$id]);
+                $done['first'] += count($this->asked) - $before;
+                foreach (['asked' => fn () => $a->checkNow($id), 'lookup' => fn () => $a->create($project, ['http://10.0.0.1/'])] as $kind => $try) {
+                    try {
+                        $try();
+                        ++$done[$kind];
+                    } catch (InvalidArgumentException) {
+                    }
+                }
+            }
+            for ($i = 0; $i < 4; ++$i) {
+                $done['test'] += (int) ($this->container['lookoutAlerts']->test($project, 'hook', $person, $this->now) === null);
+            }
+            $this->container['projectModel']->remove($project);
+        }
+        $this->assertSame(['asked' => 10, 'first' => 40, 'lookup' => 30, 'test' => 10], $done);
     }
 
     public function testChangesAreReadWithACursor(): void

@@ -44,6 +44,8 @@ function create_tables(PDO $pdo, string $id, string $end = ''): void
             UNIQUE (about, channel)" . $owned('project_id', 'projects') . $owned('monitor_id', 'lookout_monitors'),
         'lookout_projects' => ($end === '' ? 'project_id INTEGER NOT NULL PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE' : 'project_id INTEGER NOT NULL PRIMARY KEY')
             . ', settings TEXT NOT NULL' . $owned('project_id', 'projects'),
+        // What people started by hand in the last hour. It belongs to no project, so a new project brings no new limits.
+        'lookout_counts' => "id $id, user_id INTEGER NOT NULL, kind VARCHAR(8) NOT NULL, monitor_id INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL",
         'lookout_turns' => 'id INTEGER NOT NULL PRIMARY KEY, turn INTEGER NOT NULL', // one row, which Turns holds
     ];
     foreach ($tables as $name => $columns) {
@@ -64,7 +66,8 @@ function indexes(): array
         'lookout_incidents_project' => ['lookout_incidents', 'project_id, ended_at'],
         'lookout_incidents_monitor' => ['lookout_incidents', 'monitor_id, started_at'],
         'lookout_events_project' => ['lookout_events', 'project_id, id'],
-        'lookout_events_kind' => ['lookout_events', 'kind, user_id, at'],
+        'lookout_counts_user' => ['lookout_counts', 'user_id, kind, at'],
+        'lookout_counts_monitor' => ['lookout_counts', 'monitor_id, kind, at'],
         'lookout_events_incident' => ['lookout_events', 'incident_id'],
         'lookout_outbox_due' => ['lookout_outbox', 'sent_at, due_at'],
         'lookout_outbox_project' => ['lookout_outbox', 'project_id, channel, sent_at'],

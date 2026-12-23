@@ -35,4 +35,22 @@ final class Turns extends Base
             $this->inside = false;
         }
     }
+
+    /** Counts one more thing this person started, unless they started $most of its kind in the last minute. Only inside take(). */
+    public function count(string $kind, int $user, int $most, int $now, int $monitor = 0): bool
+    {
+        $table = 'lookout_counts';
+        $this->db->table($table)->lt('at', $now - 3600)->remove();
+        if ($this->db->table($table)->eq('user_id', $user)->eq('kind', $kind)->gt('at', $now - 60)->count() >= $most) {
+            return false;
+        }
+
+        return $this->db->table($table)->insert(['user_id' => $user, 'kind' => $kind, 'monitor_id' => $monitor, 'at' => $now]);
+    }
+
+    /** Whether anyone started this for the monitor in the last so many seconds. */
+    public function counted(string $kind, int $monitor, int $seconds, int $now): bool
+    {
+        return $this->db->table('lookout_counts')->eq('monitor_id', $monitor)->eq('kind', $kind)->gt('at', $now - $seconds)->exists();
+    }
 }

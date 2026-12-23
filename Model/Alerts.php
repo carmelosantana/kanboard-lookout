@@ -92,7 +92,7 @@ final class Alerts extends Base
             return e('Turn this on and save it first.');
         }
         $full = $this->lookoutTurns->take(function () use ($projectId, $channel, $userId, $now): bool {
-            if ($this->db->table(Events::TABLE)->eq('project_id', $projectId)->eq('kind', 'tested')->gt('at', $now - 60)->count() >= 3) {
+            if ($this->db->table(Events::TABLE)->eq('project_id', $projectId)->eq('kind', 'tested')->gt('at', $now - 60)->count() >= 3 || !$this->lookoutTurns->count('test', $userId, 10, $now)) {
                 return true;
             }
             $this->lookoutEvents->add(['id' => 0, 'project_id' => $projectId], 'tested', $channel, $now, $userId);
@@ -100,7 +100,7 @@ final class Alerts extends Base
             return false;
         });
         if ($full) {
-            return e('That was three tests in a minute. Wait a little.');
+            return e('That was a lot of tests in a minute. Wait a little.');
         }
         $title = e('Test from Lookout');
         $text = e('This is a test. Alerts for this project arrive here.');
@@ -231,7 +231,11 @@ final class Alerts extends Base
         foreach ($groups === [] ? [] : $this->db->execute('SELECT project_id, channel, MAX(turn_at) AS served FROM lookout_outbox GROUP BY project_id, channel')->fetchAll(\PDO::FETCH_ASSOC) as $row) {
             $served[$row['project_id'] . ' ' . $row['channel']] = (int) $row['served'];
         }
-        uksort($groups, static fn (string $a, string $b): int => [str_ends_with($a, 'hook'), $served[$a] ?? 0] <=> [str_ends_with($b, 'hook'), $served[$b] ?? 0]);
+        // Who was never served counts from its first message, so a new project doesn't go ahead of one that waits longer.
+        $since = static fn (string $key): array => [
+            str_ends_with($key, 'hook'), $served[$key] ?: min(array_map(static fn (array $rows): int => (int) $rows[0]['created_at'], $groups[$key])), $served[$key] > 0,
+        ];
+        uksort($groups, static fn (string $a, string $b): int => $since($a) <=> $since($b));
 
         return $groups;
     }

@@ -672,6 +672,33 @@ class SweepTest extends LookoutTestCase
         $this->assertSame(['sent'], array_column($this->rows('outbox'), 'outcome'));
     }
 
+    public function testAFreshProjectDoesNotGoAheadOfWhoWaitsLonger(): void
+    {
+        $send = function (string $name): void {
+            $project = $this->project($name);
+            $this->container['lookoutSettings']->saveProject($project, ['task' => false, 'hook' => "vault://$project/url", 'hook_by' => 1]);
+            $this->site($project, "$name.example");
+            $this->net["$name.example"] = self::BROKEN;
+        };
+        $this->container['lookoutPost'] = $this->container->protect(function (string $url): bool {
+            $this->posts[] = $url;
+            $this->now += count($this->posts) === 1 ? 0 : 20;
+
+            return true;
+        });
+        $send('old');
+        $this->sweep();
+        $this->net = [];
+        $this->sweep(); // it is back, and say there was no time to tell
+        $this->posts = [''];
+        $this->container['db']->table('lookout_outbox')->eq('kind', 'up')->update(['sent_at' => null, 'due_at' => $this->now + 70]); // after the start of the run, when only what waited goes out
+        foreach (['x1', 'x2', 'x3', 'x4', 'x5', 'x6'] as $name) {
+            $send($name);
+        }
+        $this->sweep();
+        $this->assertSame('https://hooks.example/1/url', $this->posts[1]);
+    }
+
     public function testAProjectWithManyManagersLetsOthersHaveTheirMail(): void
     {
         foreach (['First' => ['ana', 'bea', 'cleo', 'dora', 'eve'], 'Second' => ['zoe']] as $name => $managers) {

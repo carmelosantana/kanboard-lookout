@@ -119,16 +119,7 @@ class SitesTest extends LookoutTestCase
     public function testSlowNamesTakeNoTimeFromTheSitesThatAreWatched(): void
     {
         $asked = [];
-        $slow = function (string $host) use (&$asked): array {
-            if (!str_starts_with($host, 'slow') && !str_starts_with($host, 'www.slow')) {
-                return ['93.184.215.14'];
-            }
-            $asked[] = $host;
-            $this->now += 5;
-
-            return [];
-        };
-        $this->container['lookoutGuard'] = static fn (): AddressGuard => new AddressGuard([], $slow, own: []);
+        $this->slowNames($asked);
         foreach (range(1, 9) as $i) {
             $this->found($this->project("A$i"), $i, "slow$i.example");
         }
@@ -147,6 +138,41 @@ class SitesTest extends LookoutTestCase
 
         $this->sweep(after: 900);
         $this->assertGreaterThan(18, count($asked), 'and again later');
+    }
+
+    public function testNewProjectsDoNotGoAheadOfOldOnes(): void
+    {
+        $asked = [];
+        $this->slowNames($asked);
+        $old = $this->project('Old');
+        $made = 0;
+        $new = function () use (&$made): void {
+            $project = $this->project('New ' . ++$made);
+            $this->found($project, 2 * $made, "slow$made.example");
+            $this->found($project, 2 * $made + 1, "slower$made.example");
+            $this->sweep();
+        };
+        $new();
+        $this->found($old, 100, 'shop.example');
+        foreach (range(1, 6) as $run) {
+            $new();
+        }
+        $this->assertCount(1, $this->rows('monitors'));
+    }
+
+    /** Names that begin with slow take five seconds and are never found. */
+    private function slowNames(array &$asked): void
+    {
+        $slow = function (string $host) use (&$asked): array {
+            if (!str_starts_with($host, 'slow') && !str_starts_with($host, 'www.slow')) {
+                return ['93.184.215.14'];
+            }
+            $asked[] = $host;
+            $this->now += 5;
+
+            return [];
+        };
+        $this->container['lookoutGuard'] = static fn (): AddressGuard => new AddressGuard([], $slow, own: []);
     }
 
     public function testWithoutFootfallNothingHappens(): void

@@ -324,7 +324,7 @@ final class PagesTest extends PagesTestCase
         $failed = json_decode($this->post('LookoutManageController', 'test', [], true, null, ['channel' => 'hook']), true);
         $this->assertSame([false, 'The webhook did not accept it.'], [$failed['ok'], $failed['message']]);
         $again = json_decode($this->post('LookoutManageController', 'test', [], true, null, ['channel' => 'hook']), true);
-        $this->assertStringContainsString('three tests in a minute', $again['message']);
+        $this->assertStringContainsString('a lot of tests in a minute', $again['message']);
         $this->assertCount(2, $this->posts);
         $this->assertStringNotContainsString('hooks.example', $this->get('LookoutManageController', 'alerts'));
     }
