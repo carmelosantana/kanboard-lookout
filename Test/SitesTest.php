@@ -4,6 +4,7 @@ namespace Kanboard\Plugin\Lookout\Test;
 
 use Kanboard\Core\Security\Role;
 use Kanboard\Plugin\Lookout\Model\Monitors;
+use Kanboard\Plugin\Lookout\Net\AddressGuard;
 
 require_once __DIR__ . '/LookoutTestCase.php';
 
@@ -113,6 +114,39 @@ class SitesTest extends LookoutTestCase
         $this->container['lookoutSettings']->stop('adding', true, $this->now);
         $this->sweep();
         $this->assertSame([], $this->rows('monitors'));
+    }
+
+    public function testSlowNamesTakeNoTimeFromTheSitesThatAreWatched(): void
+    {
+        $asked = [];
+        $slow = function (string $host) use (&$asked): array {
+            if (!str_starts_with($host, 'slow') && !str_starts_with($host, 'www.slow')) {
+                return ['93.184.215.14'];
+            }
+            $asked[] = $host;
+            $this->now += 5;
+
+            return [];
+        };
+        $this->container['lookoutGuard'] = static fn (): AddressGuard => new AddressGuard([], $slow, own: []);
+        foreach (range(1, 9) as $i) {
+            $this->found($this->project("A$i"), $i, "slow$i.example");
+        }
+        $last = $this->project('Z');
+        $id = $this->site($last, 'shop.example');
+        $this->sweep();
+        $first = (int) $this->monitor($id)['checked_at'];
+        $this->assertGreaterThan(self::NOW, $first);
+        $this->found($last, 10, 'blog.example');
+        for ($run = 1; $run < 10; ++$run) {
+            $this->sweep(after: 60);
+            $this->assertGreaterThan($first, $first = (int) $this->monitor($id)['checked_at']);
+        }
+        $this->assertCount(2, $this->rows('monitors'), 'every project gets its turn');
+        $this->assertCount(18, $asked, 'each name once, and once with www');
+
+        $this->sweep(after: 900);
+        $this->assertGreaterThan(18, count($asked), 'and again later');
     }
 
     public function testWithoutFootfallNothingHappens(): void

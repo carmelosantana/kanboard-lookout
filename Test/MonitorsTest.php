@@ -184,7 +184,7 @@ class MonitorsTest extends LookoutTestCase
         $settings->saveProject($project, ['email' => '1', 'unknown' => 'x']);
         $settings->saveProject($project, ['footfall' => '0']);
 
-        $this->assertSame(['footfall' => false, 'task' => true, 'email' => true, 'hook' => '', 'hook_by' => 0, 'stopped' => 0, 'silent' => 0, 'left' => [], 'refused' => []], $settings->project($project));
+        $this->assertSame(['footfall' => false, 'task' => true, 'email' => true, 'hook' => '', 'hook_by' => 0, 'stopped' => 0, 'silent' => 0, 'left' => [], 'refused' => [], 'retry' => 0], $settings->project($project));
     }
 
     public function testOnlyPrivateRangesCanBeOpened(): void

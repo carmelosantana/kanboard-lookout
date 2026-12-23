@@ -15,6 +15,8 @@ final class Sweep extends Base
     private const MORE = 5;
     /** Seconds of a run kept for the alerts: a fifth of it, within these. */
     private const FOR_ALERTS = [3, 10];
+    /** Seconds of a run for Footfall's new sites, at most. */
+    private const FOR_NEW = 6;
 
     /** @return array{status: 'done'|'more'|'failed', summary: string} */
     public function run(int $deadline, string $trigger): array
@@ -34,7 +36,8 @@ final class Sweep extends Base
         $checked = 0;
         if ($settings->stoppedAt('checks') === 0) {
             $end = $deadline - max(self::FOR_ALERTS[0], min(self::FOR_ALERTS[1], intdiv($length, 5)));
-            $this->lookoutSites->sync($now, $end);
+            // Looking for new sites gets a part of what is left, so the ones already watched keep theirs.
+            $this->lookoutSites->sync($now, $this->now() + min(self::FOR_NEW, intdiv(max(0, $end - $this->now()), 3)));
             $checked = $this->check($this->due($now), $end, $trigger === 'cli');
             $this->lookoutBeats->overdue($this->now());
         }
@@ -74,15 +77,14 @@ final class Sweep extends Base
     /** @return list<array> */
     private function due(int $now): array
     {
+        $stopped = array_filter($this->db->table('lookout_projects')->findAllByColumn('project_id'), fn (mixed $id): bool => $this->lookoutSettings->project((int) $id)['stopped'] > 0);
         $due = $this->db->table(Monitors::TABLE)->columns(Monitors::TABLE . '.*')->join('projects', 'id', 'project_id')
-            ->eq('projects.is_active', 1)->eq(Monitors::TABLE . '.kind', 'web')->isNull(Monitors::TABLE . '.paused_at')->lte(Monitors::TABLE . '.next_at', $now)
-            ->asc(Monitors::TABLE . '.next_at')->asc(Monitors::TABLE . '.id')->limit($this->lookoutSettings->limit('per_minute') + 500)->findAll();
-        $stopped = [];
-        $due = array_filter($due, function (array $m) use (&$stopped): bool {
-            return !($stopped[$m['project_id']] ??= $this->lookoutSettings->project((int) $m['project_id'])['stopped'] > 0);
-        });
+            ->eq('projects.is_active', 1)->eq(Monitors::TABLE . '.kind', 'web')->isNull(Monitors::TABLE . '.paused_at')->lte(Monitors::TABLE . '.next_at', $now);
+        if ($stopped !== []) {
+            $due->notIn(Monitors::TABLE . '.project_id', array_values($stopped));
+        }
 
-        return array_slice(array_values($due), 0, $this->lookoutSettings->limit('per_minute'));
+        return $due->asc(Monitors::TABLE . '.next_at')->asc(Monitors::TABLE . '.id')->limit($this->lookoutSettings->limit('per_minute'))->findAll();
     }
 
     /**
@@ -133,21 +135,20 @@ final class Sweep extends Base
      */
     private function ours(array $monitors, array $round, int $deadline): array
     {
-        $ours = $evidence = $hosts = [];
-        $fresh = false;
+        $ours = $evidence = $hosts = $matters = [];
         foreach ($round as $i => $result) {
             $project = (int) $monitors[$i]['project_id'];
             $silent = Judge::silent($result['error']);
             $ours[$project] = ($ours[$project] ?? false) || $silent;
-            $fresh = $fresh || ($silent && in_array($monitors[$i]['state'], ['up', 'again'], true));
             $hosts[$project][] = $monitors[$i]['host'];
+            $matters[$project] = ($matters[$project] ?? false) || ($silent && in_array($monitors[$i]['state'], ['up', 'again'], true));
             if ($monitors[$i]['state'] === 'up') {
                 $evidence[$project][] = $result;
             }
         }
 
         $since = $this->lookoutSettings->kept('ours_since');
-        $works = $fresh || $since > 0 ? $this->networkWorks($deadline) : null;
+        $works = array_filter($matters) !== [] || $since > 0 ? $this->networkWorks($deadline) : null;
         if ($works === false && $since === 0) {
             $this->lookoutSettings->keep('ours_since', $this->now());
             $this->logger->warning('Lookout: no witness answers, so nothing is marked down until our own network does.');
@@ -157,6 +158,10 @@ final class Sweep extends Base
         if ($works !== null) {
             $ours = array_map(static fn (bool $silent): bool => $silent && !$works, $ours);
         } else {
+            // A site that was down before proves nothing new, unless we are waiting for our own network to come back.
+            foreach ($ours as $project => $silent) {
+                $ours[$project] = $silent && ($matters[$project] || $this->lookoutSettings->project($project)['silent'] > 0);
+            }
             $more = [];
             foreach (array_keys(array_filter($ours)) as $project) {
                 if (count(array_unique(array_column($evidence[$project] ?? [], 'ip'))) < 3) {

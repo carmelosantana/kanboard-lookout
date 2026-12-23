@@ -11,48 +11,74 @@ final class Sites extends Base
     private const EVERY = 300;
     /** Seconds to look up the names of a project's new sites. */
     private const LOOKUP = 5;
+    /** Seconds before a site that was refused is tried again. */
+    private const RETRY = 900;
 
-    /** Adds what is new and follows a site that moved. */
+    /**
+     * Adds what is new and follows a site that moved. A run that ends early is continued by the next one, after the
+     * project it was at, and what was refused waits before it is tried again. So slow names hold up nobody else.
+     */
     public function sync(int $now, int $deadline): void
     {
         if (!isset($this->container['footfallSites']) || $this->lookoutSettings->stoppedAt('adding') > 0) {
             return;
         }
-        foreach ($this->projectModel->getAllByStatus(1) as $project) {
-            $settings = $this->lookoutSettings->project((int) $project['id']);
-            if (!$settings['footfall']) {
-                continue;
-            }
-            $refused = [];
-            $sites = $this->found((int) $project['id']);
-            $new = array_filter($sites, static fn (array $s): bool => in_array($s['state'], ['moved', 'ready', 'refused'], true));
-            if ($new !== []) {
-                $this->lookoutResolver->begin(min((float) $deadline, microtime(true) + self::LOOKUP), AddressGuard::names(array_map(static fn (array $s): string => 'https://' . $s['domain'], $new)));
-            }
-            foreach ($sites as $site) {
-                if (($this->lookoutClock)() >= $deadline) {
-                    $this->lookoutResolver->end();
+        $ids = array_map(static fn (array $p): int => (int) $p['id'], $this->projectModel->getAllByStatus(1));
+        sort($ids);
+        $after = $this->lookoutSettings->kept('sites_after');
+        foreach ([...array_filter($ids, static fn (int $id): bool => $id > $after), ...array_filter($ids, static fn (int $id): bool => $id <= $after)] as $id) {
+            if (!$this->syncProject($id, $now, $deadline)) {
+                $this->lookoutSettings->keep('sites_after', $id);
 
-                    return; // the next run goes on
-                }
-                if ($site['state'] === 'moved') {
-                    $target = $this->lookoutGuard->check('https://' . $site['domain'] . '/');
-                    if ($target['ok']) {
-                        $this->lookoutMonitors->move($site['monitor'], $target['url'], $target['host'], $now);
-                        $this->lookoutIncidents->end($site['monitor'], $now);
-                    }
-                } elseif (in_array($site['state'], ['ready', 'refused'], true)) {
-                    $added = $this->add((int) $project['id'], $site, $now);
-                    if (isset($added['refused'])) {
-                        $refused[$site['id']] = $added['refused'];
-                    }
-                }
-            }
-            $this->lookoutResolver->end();
-            if ($refused !== $settings['refused']) {
-                $this->lookoutSettings->saveProject((int) $project['id'], ['refused' => $refused]);
+                return;
             }
         }
+    }
+
+    /** @return bool whether there was time for all of it */
+    private function syncProject(int $project, int $now, int $deadline): bool
+    {
+        $settings = $this->lookoutSettings->project($project);
+        if (!$settings['footfall']) {
+            return true;
+        }
+        $refused = $settings['refused'];
+        $retry = $now >= $settings['retry'];
+        $sites = $this->found($project);
+        $new = array_filter($sites, static fn (array $s): bool => in_array($s['state'], ['moved', 'ready', 'refused'], true) && ($retry || !isset($refused[$s['id']])));
+        if ($new !== []) {
+            $this->lookoutResolver->begin(min((float) $deadline, microtime(true) + self::LOOKUP), AddressGuard::names(array_map(static fn (array $s): string => 'https://' . $s['domain'], $new)));
+        }
+        $done = true;
+        foreach ($new as $site) {
+            if (($this->lookoutClock)() >= $deadline) {
+                $done = false;
+                break;
+            }
+            unset($refused[$site['id']]);
+            if ($site['state'] === 'moved') {
+                $target = $this->lookoutGuard->check('https://' . $site['domain'] . '/');
+                if ($target['ok']) {
+                    $this->lookoutMonitors->move($site['monitor'], $target['url'], $target['host'], $now);
+                    $this->lookoutIncidents->end($site['monitor'], $now);
+                } else {
+                    $refused[$site['id']] = $target['why'];
+                }
+            } else {
+                $added = $this->add($project, $site, $now);
+                if (isset($added['refused'])) {
+                    $refused[$site['id']] = $added['refused'];
+                }
+            }
+        }
+        $this->lookoutResolver->end();
+        $refused = array_intersect_key($refused, array_column($sites, null, 'id'));
+        $changes = ($refused !== $settings['refused'] ? ['refused' => $refused] : []) + ($refused !== [] && $new !== [] ? ['retry' => $now + self::RETRY] : []);
+        if ($changes !== []) {
+            $this->lookoutSettings->saveProject($project, $changes);
+        }
+
+        return $done;
     }
 
     /**

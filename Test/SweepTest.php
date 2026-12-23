@@ -561,6 +561,22 @@ class SweepTest extends LookoutTestCase
         $this->assertSame(['retry'], array_column($this->rows('outbox'), 'outcome'));
     }
 
+    public function testAStoppedProjectWithManySitesTakesNobodysTurn(): void
+    {
+        $settings = $this->container['lookoutSettings'];
+        $stopped = $this->project();
+        $row = array_diff_key($this->monitor($this->site($stopped, 'a.example')), ['id' => 0]);
+        $this->site($this->project('Second'), 'shop.example');
+        $settings->saveLimits(['per_minute' => 1]);
+        $this->container['memoryCache']->flush();
+        foreach (range(1, 501) as $i) {
+            $this->container['db']->table('lookout_monitors')->insert(['host' => "h$i.example", 'url' => "https://h$i.example/", 'next_at' => 1] + $row);
+        }
+        $settings->saveProject($stopped, ['stopped' => $this->now]);
+        $this->sweep();
+        $this->assertSame(['shop.example'], $this->asked);
+    }
+
     public function testAStoppedOrClosedProjectIsNeverAsked(): void
     {
         $settings = $this->container['lookoutSettings'];
@@ -704,7 +720,17 @@ class SweepTest extends LookoutTestCase
         $this->assertSame(['ada'], $this->mails);
     }
 
-    public function testATaskMovedWhileNewsGoOutStaysWithoutThem(): void
+    /** @return iterable<string, array{\Closure, \Closure, int}> what happens while the first comment goes out, what undoes it, comments in the end */
+    public static function meanwhile(): iterable
+    {
+        yield 'the other task moved' => [static fn (self $t, int $project, int $other, array $tasks) => $t->container['db']->table('tasks')->in('id', $tasks)->update(['project_id' => $other]), static fn () => null, 1];
+        yield 'tasks turned off' => [static fn (self $t, int $project) => $t->container['lookoutSettings']->saveProject($project, ['task' => false]), static fn (self $t, int $project) => $t->container['lookoutSettings']->saveProject($project, ['task' => true]), 2];
+        yield 'all alerts stopped' => [static fn (self $t) => $t->container['lookoutSettings']->stop('alerts', true, $t->now), static fn (self $t) => $t->container['lookoutSettings']->stop('alerts', false, $t->now), 2];
+        yield 'no time left' => [static fn (self $t) => $t->now += 60, static fn () => null, 2];
+    }
+
+    #[DataProvider('meanwhile')]
+    public function testOneMessageForSeveralTasksLooksAgainBeforeEachOfThem(\Closure $happens, \Closure $undo, int $comments): void
     {
         $project = $this->project();
         $other = $this->project('Second');
@@ -716,13 +742,44 @@ class SweepTest extends LookoutTestCase
         $tasks = array_map('intval', array_column($this->rows('incidents'), 'task_id'));
         $this->container['lookoutSettings']->saveLimits(['alerts_hour' => 1]); // so both recoveries are one message
         $this->container['memoryCache']->flush();
-        $this->container['dispatcher']->addListener(CommentModel::EVENT_CREATE, function ($event) use ($tasks, $other): void {
-            $this->container['db']->table('tasks')->in('id', array_diff($tasks, [(int) $event['comment']['task_id']]))->update(['project_id' => $other]);
+        $said = 0;
+        $this->container['dispatcher']->addListener(CommentModel::EVENT_CREATE, function ($event) use ($happens, $tasks, $project, $other, &$said): void {
+            if (++$said === 1) {
+                $happens($this, $project, $other, array_diff($tasks, [(int) $event['comment']['task_id']]));
+            }
         });
         $this->net = [];
         $this->sweep(after: 3700);
+        $count = fn (): int => count(array_merge(...array_map($this->container['commentModel']->getAll(...), $tasks)));
+        $this->assertSame(1, $count());
+        $undo($this, $project);
+        $this->sweep(after: 3700);
         $this->sweep();
-        $this->assertCount(1, array_merge(...array_map($this->container['commentModel']->getAll(...), $tasks)));
+        $this->assertSame($comments, $count(), 'what waited is told later, and nothing twice');
+    }
+
+    public function testSlowWebhooksHoldUpNobodyElse(): void
+    {
+        foreach (range(1, 5) as $i) {
+            $project = $this->project("P$i");
+            $this->container['lookoutSettings']->saveProject($project, ['task' => $i === 5, 'hook' => "vault://$i/url", 'hook_by' => 1]);
+            foreach ($i === 5 ? [1] : [1, 2, 3] as $n) {
+                $this->site($project, "s$n.p$i.example");
+                $this->net["s$n.p$i.example"] = self::BROKEN;
+            }
+        }
+        $works = false;
+        $this->container['lookoutPost'] = $this->container->protect(function (string $url) use (&$works): bool {
+            $this->posts[] = $url;
+            $this->now += 20;
+
+            return $works;
+        });
+        $this->sweep();
+        $this->assertCount(1, $this->container['db']->table('tasks')->findAll(), 'a task needs no webhook to answer first');
+        $this->sweep();
+        $this->sweep();
+        $this->assertContains('https://hooks.example/5/url', array_slice($this->posts, 0, 5), 'each project gets its turn');
     }
 
     public function testNewsNeverFollowsATaskIntoAnotherProject(): void

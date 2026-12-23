@@ -187,9 +187,11 @@ final class Alerts extends Base
             }
         }
         $back = $this->lookoutSettings->backAt('alerts');
-        foreach ($groups as $kinds) {
+        $queues = [];
+        foreach ($this->fairly($groups) as $kinds) {
             $first = reset($kinds)[0];
             $left = $this->lookoutSettings->limit('alerts_hour') - $this->sentThisHour((int) $first['project_id'], $first['channel'], $now);
+            $queue = [];
             foreach ($kinds as $rows) {
                 // What piled up while alerts were stopped is one message, not one each.
                 $old = array_filter($rows, static fn (array $r): bool => $r['incident'] !== null && (int) $r['incident']['confirmed_at'] <= $back);
@@ -199,15 +201,58 @@ final class Alerts extends Base
                     $messages = $left < 1 ? [] : [...array_slice($messages, 0, $left - 1), array_merge(...array_slice($messages, $left - 1))];
                 }
                 $left -= count($messages);
-                foreach ($messages as $message) {
+                array_push($queue, ...$messages);
+            }
+            $queues[] = $queue;
+        }
+        // One message each in turn, so a project with many can't keep the others waiting.
+        for ($turn = 0; $queues = array_filter($queues, static fn (array $q): bool => isset($q[$turn])); ++$turn) {
+            foreach ($queues as $queue) {
+                foreach ($this->parts($queue[$turn]) as $part) {
                     if ($this->time($deadline) === 0) {
                         return;
                     }
                     // Sending the ones before took time, in which someone may have changed their mind.
-                    $this->send(array_values(array_filter($message, $this->mayTell(...))), $now, $deadline);
+                    $this->send(array_values(array_filter($part, $this->mayTell(...))), count($queue[$turn]) > 1, $now, $deadline);
                 }
             }
         }
+    }
+
+    /**
+     * Webhooks last, because only they wait for a server of the project's choice, and whoever was served longest ago
+     * first. A failed try counts as served.
+     *
+     * @param array<string, array> $groups by project and channel
+     */
+    private function fairly(array $groups): array
+    {
+        $served = [];
+        foreach ($groups === [] ? [] : $this->db->execute('SELECT project_id, channel, MAX(CASE WHEN sent_at IS NOT NULL THEN sent_at WHEN tries > 0 THEN due_at ELSE 0 END) AS served FROM lookout_outbox GROUP BY project_id, channel')->fetchAll(\PDO::FETCH_ASSOC) as $row) {
+            $served[$row['project_id'] . ' ' . $row['channel']] = (int) $row['served'];
+        }
+        uksort($groups, static fn (string $a, string $b): int => [str_ends_with($a, 'hook'), $served[$a] ?? 0] <=> [str_ends_with($b, 'hook'), $served[$b] ?? 0]);
+
+        return $groups;
+    }
+
+    /** One message, or on the board one for each task it is about, which each start by looking at the settings and the time. */
+    private function parts(array $rows): array
+    {
+        if ($rows[0]['channel'] !== 'task') {
+            return [$rows];
+        }
+        $tasks = [];
+        foreach ($rows as $row) {
+            $task = (int) ($row['incident']['task_id'] ?? 0);
+            if (!$this->isHome($task, [$row])) {
+                $task = 0;
+                $row['incident'] = $row['incident'] === null ? null : ['task_id' => null] + $row['incident'];
+            }
+            $tasks[$task][] = $row;
+        }
+
+        return array_values($tasks);
     }
 
     private static function stillTrue(array $row, int $now): bool
@@ -230,7 +275,8 @@ final class Alerts extends Base
         return count($rows) - count($digests) + count(array_unique(array_map(static fn (array $r): string => $r['kind'] . $r['sent_at'], $digests)));
     }
 
-    private function send(array $rows, int $now, int $deadline): void
+    /** @param bool $digest whether these rows are, or are part of, one message about several things */
+    private function send(array $rows, bool $digest, int $now, int $deadline): void
     {
         // Claimed first, so two runs at once can't both send it. A crash leaves it to be tried again in five minutes.
         $rows = array_values(array_filter($rows, fn (array $r): bool => $this->db->execute('UPDATE lookout_outbox SET due_at = ? WHERE id = ? AND due_at = ? AND sent_at IS NULL', [$now + 300, $r['id'], $r['due_at']])->rowCount() === 1));
@@ -253,7 +299,7 @@ final class Alerts extends Base
             return;
         }
         if ($sent) {
-            $this->mark($rows, ['sent_at' => $now, 'outcome' => count($rows) > 1 ? 'digest' : 'sent']);
+            $this->mark($rows, ['sent_at' => $now, 'outcome' => $digest ? 'digest' : 'sent']);
 
             return;
         }
@@ -268,36 +314,25 @@ final class Alerts extends Base
         $this->db->table(self::TABLE)->in('id', array_column($rows, 'id'))->update($values);
     }
 
-    /** The outage as a task on the board. Kanboard then tells its members the way each of them chose. */
+    /** The outage as a task on the board, or a comment on the one it has. Kanboard then tells its members the way each of them chose. */
     private function toTask(array $rows): bool
     {
         [$title, $body] = $this->lookoutWords->message($rows);
         $kind = $rows[0]['kind'];
-        $tasks = [];
-        foreach ($rows as $row) {
-            $task = (int) ($row['incident']['task_id'] ?? 0);
-            $tasks[$this->isHome($task, [$row]) ? $task : 0][] = $row;
+        $task = (int) ($rows[0]['incident']['task_id'] ?? 0);
+        if ($this->isHome($task, $rows)) {
+            return (bool) $this->commentModel->create(['task_id' => $task, 'user_id' => 0, 'comment' => $title . "\n\n" . $body, 'reference' => '']);
         }
-        foreach ($tasks as $task => $about) {
-            if ($task > 0 && $this->isHome($task, $about)) { // looked up again, because each comment may send mail first
-                [$title, $body] = $this->lookoutWords->message($about);
-                if (!$this->commentModel->create(['task_id' => $task, 'user_id' => 0, 'comment' => $title . "\n\n" . $body, 'reference' => ''])) {
-                    return false;
-                }
-            } elseif ($kind !== 'up') { // a task someone deleted needs no news of the recovery
-                [$title, $body] = $this->lookoutWords->message($about);
-                $task = $this->taskCreationModel->create(['project_id' => $about[0]['project_id'], 'title' => $title, 'description' => $body, 'color_id' => $kind === 'down' ? 'red' : 'yellow']
-                    + ($kind === 'cert' ? ['date_due' => min(array_map(static fn (array $r): int => (int) $r['monitor']['cert_until'], $about))] : []));
-                if ($task === 0) {
-                    return false;
-                }
-                if ($kind === 'down') {
-                    $this->db->table(Incidents::TABLE)->in('id', array_column($about, 'incident_id'))->update(['task_id' => $task]);
-                }
-            }
+        if ($kind === 'up') { // a task someone deleted needs no news of the recovery
+            return true;
+        }
+        $task = $this->taskCreationModel->create(['project_id' => $rows[0]['project_id'], 'title' => $title, 'description' => $body, 'color_id' => $kind === 'down' ? 'red' : 'yellow']
+            + ($kind === 'cert' ? ['date_due' => min(array_map(static fn (array $r): int => (int) $r['monitor']['cert_until'], $rows))] : []));
+        if ($task > 0 && $kind === 'down') {
+            $this->db->table(Incidents::TABLE)->in('id', array_column($rows, 'incident_id'))->update(['task_id' => $task]);
         }
 
-        return true;
+        return $task > 0;
     }
 
     /** Whether the task is still in the project. One that was deleted, or moved to people who have no business with this news, is let go. */

@@ -56,7 +56,7 @@ Managers choose for each project where alerts go, under **Alerts**.
 Vault entries for the webhook and for request headers have to be shared with Lookout, and you can only use one that you
 can open in Vault yourself. The same goes for changing the text to look for on a site that gets a header. A header is
 sent over https only, to the site it was set for. When a website moves to another domain in Footfall, Lookout follows
-it without the headers, so set them again.
+it without the headers, so set them again. A new website whose name can't be found is tried again every 15 minutes.
 
 Each piece of news is sent once on each channel. What a run has no time for goes out first in the next one. Above 20
 messages an hour in a project, the rest go out together.
