@@ -40,6 +40,7 @@ abstract class LookoutTestCase extends Base
         $this->container['lookoutSleep'] = $this->container->protect(function (int $seconds): void {
             $this->now += $seconds;
         });
+        $this->container['realGuard'] = $this->container->raw('lookoutGuard');
         $this->container['lookoutGuard'] = fn ($c): AddressGuard => new AddressGuard($c['lookoutSettings']->ranges(), fn (string $host): array => $this->dns[$host] ?? ['93.184.' . (crc32($host) >> 8 & 255) . '.' . (crc32($host) & 255)]);
         $this->container['lookoutAsk'] = $this->container->protect(function (array $specs): array {
             $results = [];

@@ -17,6 +17,7 @@ final class Resolver
     private const BATCH = 100;
     private const A = 1;
     private const AAAA = 28;
+    private const CNAME = 5;
 
     /** @var array<string, list<string>> */
     private array $known = [];
@@ -70,9 +71,7 @@ final class Resolver
             }
         }
         foreach (array_chunk($asking, self::BATCH) as $batch) {
-            $found += PHP_OS_FAMILY === 'Windows'
-                ? array_combine($batch, array_map(static fn (string $h): array => @gethostbynamel($h) ?: [], $batch))
-                : $this->ask($batch);
+            $found += $this->ask($batch);
         }
         if ($this->keeps) {
             $this->known += $found;
@@ -170,7 +169,11 @@ final class Resolver
         return pack('n6', $id, 0x0100, 1, 0, 0, $edns ? 1 : 0) . $labels . "\0" . pack('n2', $type, 1) . ($edns ? "\0" . pack('n2Nn', 41, 1232, 0, 0) : '');
     }
 
-    /** @return ?array{id: int, code: int, name: string, type: int, ips: list<string>} null for anything malformed */
+    /**
+     * What a packet says about the one name it was asked for, followed through its aliases.
+     *
+     * @return ?array{id: int, code: int, name: string, type: int, ips: list<string>} null for anything malformed or cut short
+     */
     public static function answer(string $packet): ?array
     {
         $length = strlen($packet);
@@ -179,29 +182,47 @@ final class Resolver
         }
         $head = unpack('nid/nflags/nquestions/nanswers', $packet);
         [$name, $at] = self::name($packet, 12);
-        if (($head['flags'] & 0x8000) === 0 || $head['questions'] !== 1 || $name === null || $at + 4 > $length) {
+        // An answer to a plain query, and not truncated.
+        if (($head['flags'] & 0xfa00) !== 0x8000 || $head['questions'] !== 1 || $name === null || $at + 4 > $length) {
             return null;
         }
-        $type = unpack('n', $packet, $at)[1];
+        [, $type, $class] = unpack('n2', $packet, $at);
+        if ($class !== 1 || !in_array($type, [self::A, self::AAAA], true)) {
+            return null;
+        }
         $at += 4;
-        $ips = [];
-        for ($i = 0; $i < min(64, $head['answers']); ++$i) {
+        $addresses = $aliases = [];
+        for ($i = 0; $i < $head['answers']; ++$i) {
             [$owner, $at] = self::name($packet, $at);
             if ($owner === null || $at + 10 > $length) {
-                break;
+                return null;
             }
             $record = unpack('ntype/nclass/Nttl/nsize', $packet, $at);
             $at += 10;
-            if ($at + $record['size'] > $length) {
-                break;
+            $end = $at + $record['size'];
+            if ($end > $length || $record['class'] !== 1) {
+                return null;
             }
-            if ($record['type'] === $type && $record['class'] === 1 && $record['size'] === ($type === self::A ? 4 : 16)) {
-                $ips[] = (string) inet_ntop(substr($packet, $at, $record['size']));
+            if ($record['type'] === $type) {
+                if ($record['size'] !== ($type === self::A ? 4 : 16)) {
+                    return null;
+                }
+                $addresses[$owner][] = (string) inet_ntop(substr($packet, $at, $record['size']));
+            } elseif ($record['type'] === self::CNAME) {
+                [$target, $after] = self::name($packet, $at);
+                if ($target === null || $after !== $end) {
+                    return null;
+                }
+                $aliases[$owner] = $target;
             }
-            $at += $record['size'];
+            $at = $end;
+        }
+        $real = $name;
+        for ($steps = 0; $steps < 16 && isset($aliases[$real]); ++$steps) {
+            $real = $aliases[$real];
         }
 
-        return ['id' => $head['id'], 'code' => $head['flags'] & 15, 'name' => $name, 'type' => $type, 'ips' => $ips];
+        return ['id' => $head['id'], 'code' => $head['flags'] & 15, 'name' => $name, 'type' => $type, 'ips' => isset($aliases[$real]) ? [] : $addresses[$real] ?? []];
     }
 
     /** @return array{?string, int} the name at this place and where it ends */

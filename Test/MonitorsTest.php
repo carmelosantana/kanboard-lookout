@@ -114,6 +114,26 @@ class MonitorsTest extends LookoutTestCase
         $this->assertSame('vault_off', $edit(['X-New' => 'vault://1/password'], 5));
     }
 
+    public function testAPageThatEchoesAHeaderDoesNotGiveItAwayToAnotherManager(): void
+    {
+        $id = $this->site($this->project(), 'shop.example');
+        $edit = fn (array $changes, int $user): ?string => $this->container['lookoutMonitors']->edit($this->monitor($id), $changes, $user);
+        $header = ['headers' => ['X-Key' => 'vault://7/password']];
+        $this->assertNull($edit($header + ['text' => 'Welcome'], 5));
+
+        $this->closed = [7];
+        $this->assertSame('vault_text', $edit(['text' => 'Bearer a'], 6), 'a guess at the secret');
+        $this->assertSame('vault_text', $edit($header + ['text' => 'Bearer a'], 6));
+        $this->assertSame('Welcome', Monitors::options($this->monitor($id))['text']);
+        $this->assertNull($edit($header + ['text' => 'Welcome', 'name' => 'Shop', 'timeout' => 5], 6), 'the rest of the form is theirs');
+        $this->assertNull($edit(['text' => ''], 6), 'looking for nothing tells nothing');
+        $this->assertSame('vault_text', $edit(['text' => 'Welcome'], 6));
+        $this->assertNull($edit(['headers' => [], 'text' => 'Bearer a'], 6), 'without the header there is nothing to guess');
+
+        $this->closed = [];
+        $this->assertNull($edit($header + ['text' => 'Hello'], 5));
+    }
+
     public function testTheWebhookIsLentToOneProject(): void
     {
         $secrets = $this->container['lookoutSecrets'];
@@ -170,8 +190,8 @@ class MonitorsTest extends LookoutTestCase
     public function testOnlyPrivateRangesCanBeOpened(): void
     {
         $settings = $this->container['lookoutSettings'];
-        $this->assertSame('8.8.8.0/24', $settings->saveRanges('10.1.0.0/16, 8.8.8.0/24'));
-        $this->assertNull($settings->saveRanges("10.1.0.0/16\n192.168.4.0/24"));
+        $this->assertSame(['ranges', '8.8.8.0/24'], $settings->saveAddresses('10.1.0.0/16, 8.8.8.0/24', ''));
+        $this->assertNull($settings->saveAddresses("10.1.0.0/16\n192.168.4.0/24", ''));
         $this->container['memoryCache']->flush();
         $this->assertSame(['10.1.0.0/16', '192.168.4.0/24'], $settings->ranges());
 

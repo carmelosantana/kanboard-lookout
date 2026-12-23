@@ -98,21 +98,39 @@ final class Settings extends Base
     /** @return list<string> */
     public function savedRanges(): array
     {
-        return array_values(array_filter(preg_split('/[\s,]+/', (string) $this->configModel->get('lookout_ranges', '')) ?: [], AddressGuard::isPrivateRange(...)));
+        return array_values(array_filter(self::words((string) $this->configModel->get('lookout_ranges', '')), AddressGuard::isPrivateRange(...)));
     }
 
-    /** Saves the ranges, or returns the first one that can't be opened. */
-    public function saveRanges(string $text): ?string
+    /** Addresses of this server that it can't see itself, such as the public one of its router. @return list<string> */
+    public function ownAddresses(): array
     {
-        $ranges = array_values(array_unique(array_filter(preg_split('/[\s,]+/', trim($text)) ?: [])));
+        return self::words((string) $this->configModel->get('lookout_own', ''));
+    }
+
+    /** Saves both lists, or returns the field and the first entry that is wrong. @return array{string, string}|null */
+    public function saveAddresses(string $ranges, string $own): ?array
+    {
+        $ranges = self::words($ranges);
+        $own = self::words($own);
         foreach ($ranges as $range) {
             if (!AddressGuard::isPrivateRange($range)) {
-                return $range;
+                return ['ranges', $range];
             }
         }
-        $this->configModel->save(['lookout_ranges' => implode(' ', $ranges)]);
+        foreach ($own as $address) {
+            if (filter_var($address, FILTER_VALIDATE_IP) === false) {
+                return ['own', $address];
+            }
+        }
+        $this->configModel->save(['lookout_ranges' => implode(' ', $ranges), 'lookout_own' => implode(' ', $own)]);
 
         return null;
+    }
+
+    /** @return list<string> */
+    private static function words(string $text): array
+    {
+        return array_values(array_unique(array_filter(preg_split('/[\s,]+/', trim($text)) ?: [])));
     }
 
     public function agentsMayPause(): bool

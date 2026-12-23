@@ -44,7 +44,7 @@ final class AddressGuard
     /**
      * @param list<string> $openRanges private ranges an administrator opened
      * @param ?Closure(string): list<string> $resolver replaces DNS in tests
-     * @param ?list<string> $own this server's addresses, for tests
+     * @param ?list<string> $own this server's addresses, when there is more to know than ownAddresses() finds
      */
     public function __construct(private readonly array $openRanges = [], ?Closure $resolver = null, ?array $own = null)
     {

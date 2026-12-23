@@ -112,12 +112,10 @@ final class Alerts extends Base
 
     private function queue(int $now): void
     {
-        $quiet = static fn (array $m): bool => $m['paused_at'] !== null || (int) $m['muted_until'] > $now || (int) $m['held_until'] > $now;
-
         $open = $this->db->table(Incidents::TABLE)->columns('lookout_incidents.id AS incident_id', 'lookout_incidents.spells', 'lookout_monitors.id', 'lookout_monitors.project_id', 'lookout_monitors.state_since', 'lookout_monitors.paused_at', 'lookout_monitors.muted_until', 'lookout_monitors.held_until')
             ->join(Monitors::TABLE, 'id', 'monitor_id')->isNull('lookout_incidents.ended_at')->findAll();
         foreach ($open as $m) {
-            if (!$quiet($m) && ((int) $m['spells'] === 1 || $now - (int) $m['state_since'] >= self::SETTLE)) {
+            if (!self::quiet($m, $now) && ((int) $m['spells'] === 1 || $now - (int) $m['state_since'] >= self::SETTLE)) {
                 $this->put($m, 'down', "down:{$m['incident_id']}:{$m['spells']}", $this->channels((int) $m['project_id']), $now, (int) $m['incident_id']);
             }
         }
@@ -132,10 +130,24 @@ final class Alerts extends Base
 
         $ending = $this->db->table(Monitors::TABLE)->gt('cert_until', $now)->lte('cert_until', $now + self::CERT_DAYS * 86400)->findAll();
         foreach ($ending as $m) {
-            if (!$quiet($m)) {
+            if (!self::quiet($m, $now)) {
                 $this->put($m, 'cert', "cert:{$m['id']}:{$m['cert_until']}", $this->channels((int) $m['project_id']), $now);
             }
         }
+    }
+
+    private static function quiet(array $monitor, int $now): bool
+    {
+        return $monitor['paused_at'] !== null || (int) $monitor['muted_until'] > $now || (int) $monitor['held_until'] > $now;
+    }
+
+    /** Whether this may go out as things are set right now. What may not waits, and is told once it may. */
+    private function mayTell(array $row): bool
+    {
+        $monitor = $this->lookoutMonitors->find((int) $row['monitor_id']);
+
+        return $monitor !== null && !self::quiet($monitor, ($this->lookoutClock)()) && $this->lookoutSettings->stoppedAt('alerts') === 0
+            && in_array($row['channel'], $this->channels((int) $row['project_id']), true);
     }
 
     private function put(array $monitor, string $kind, string $about, array $channels, int $now, ?int $incident = null): void
@@ -155,16 +167,16 @@ final class Alerts extends Base
     private function deliver(int $now, int $deadline, bool $late): void
     {
         $groups = [];
-        $waiting = $this->db->table(self::TABLE)->isNull('sent_at')->lte('due_at', $now)->asc('id')->limit(1000);
+        $waiting = $this->db->table(self::TABLE)->isNull('sent_at')->lte('due_at', $now)->asc('id');
         if ($late) {
             $waiting->eq('tries', 0);
         }
         foreach ($waiting->findAll() as $row) {
             $row['monitor'] = $this->lookoutMonitors->find((int) $row['monitor_id']);
             $row['incident'] = $row['incident_id'] === null ? null : $this->lookoutIncidents->find((int) $row['incident_id']);
-            if (!self::stillTrue($row)) {
+            if (!self::stillTrue($row, $now)) {
                 $this->mark([$row], ['sent_at' => $now, 'outcome' => 'late']);
-            } elseif ($this->lookoutSettings->stoppedAt($row['channel']) === 0) {
+            } elseif ($this->mayTell($row)) {
                 $groups[$row['project_id'] . ' ' . $row['channel']][$row['kind']][] = $row;
             }
         }
@@ -185,19 +197,20 @@ final class Alerts extends Base
                     if ($this->time($deadline) === 0) {
                         return;
                     }
-                    $this->send($message, $now, $deadline);
+                    // Sending the ones before took time, in which someone may have changed their mind.
+                    $this->send(array_values(array_filter($message, $this->mayTell(...))), $now, $deadline);
                 }
             }
         }
     }
 
-    private static function stillTrue(array $row): bool
+    private static function stillTrue(array $row, int $now): bool
     {
         $incident = $row['incident'];
 
         return $row['monitor'] !== null && match ($row['kind']) {
             'down' => $incident !== null && $incident['ended_at'] === null && $row['about'] === "down:{$incident['id']}:{$incident['spells']}",
-            'up' => $incident !== null && $incident['ended_at'] !== null && $row['about'] === "up:{$incident['id']}:{$incident['spells']}",
+            'up' => $incident !== null && $incident['ended_at'] !== null && (int) $incident['ended_at'] > $now - 86400 && $row['about'] === "up:{$incident['id']}:{$incident['spells']}",
             default => (int) $row['monitor']['cert_until'] === (int) substr((string) strrchr($row['about'], ':'), 1),
         };
     }
@@ -257,7 +270,12 @@ final class Alerts extends Base
         $tasks = [];
         foreach ($rows as $row) {
             $task = (int) ($row['incident']['task_id'] ?? 0);
-            $tasks[$task > 0 && $this->taskFinderModel->exists($task) ? $task : 0][] = $row;
+            if ($task > 0 && (int) $this->taskFinderModel->getProjectId($task) !== (int) $row['project_id']) {
+                // Deleted, or moved to a project whose members have no business with this one's news.
+                $this->db->table(Incidents::TABLE)->eq('id', $row['incident_id'])->update(['task_id' => null]);
+                $task = 0;
+            }
+            $tasks[$task][] = $row;
         }
         foreach ($tasks as $task => $about) {
             if ($task > 0) {
@@ -292,7 +310,7 @@ final class Alerts extends Base
             if (in_array((int) $user['id'], $told, true)) {
                 continue;
             }
-            if ($this->time($deadline) === 0) {
+            if ($this->time($deadline) === 0 || !array_all($rows, fn (array $r): bool => $this->mayTell($r))) {
                 return null;
             }
             if (($this->lookoutMail)($user, $title, $this->helper->text->markdown($body, true))) {

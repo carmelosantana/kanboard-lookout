@@ -25,7 +25,9 @@ class Plugin extends Base
             $this->container['lookout' . $name] = static fn (Container $c): object => new $class($c);
         }
         $this->container['lookoutSweep'] = static fn (Container $c): Sweep => new Sweep($c);
-        $this->container['lookoutGuard'] = static fn (Container $c): AddressGuard => new AddressGuard($c['lookoutSettings']->ranges(), $c['lookoutResolver']->of(...));
+        $this->container['lookoutGuard'] = static fn (Container $c): AddressGuard => new AddressGuard(
+            $c['lookoutSettings']->ranges(), $c['lookoutResolver']->of(...), [...AddressGuard::ownAddresses(), ...$c['lookoutSettings']->ownAddresses()]
+        );
 
         // Everything that reaches outside this process, so a test can stand in for it.
         $this->container['lookoutOutside'] = static fn (Container $c): Outside => new Outside($c);

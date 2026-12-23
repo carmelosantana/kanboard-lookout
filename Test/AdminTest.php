@@ -55,6 +55,19 @@ final class AdminTest extends PagesTestCase
         $this->assertSame(['10.1.0.0/16', '192.168.4.0/24'], $this->container['lookoutSettings']->savedRanges());
     }
 
+    public function testTheAdministratorCanNameAddressesTheServerCanNotSee(): void
+    {
+        $html = $this->post('LookoutAdminController', 'save', $this->form(['own' => "203.0.114.7\nshop.example", 'per_project' => '9']));
+        $this->assertStringContainsString('shop.example is not an IP address.', $html);
+        $this->assertSame([50, []], [$this->container['lookoutSettings']->limit('per_project'), $this->container['lookoutSettings']->ownAddresses()]);
+
+        $this->post('LookoutAdminController', 'save', $this->form(['own' => "203.0.114.7\n10.1.0.1", 'ranges' => '10.1.0.0/16']));
+        $this->assertSame(['203.0.114.7', '10.1.0.1'], $this->container['lookoutSettings']->ownAddresses());
+        $guard = $this->container['realGuard'];
+        $why = static fn (string $url): string => $guard->check($url)['why'] ?? 'ok';
+        $this->assertSame(['ok', 'blocked', 'blocked', 'ok'], array_map($why, ['https://203.0.114.7/', 'https://203.0.114.7:8443/', 'http://10.1.0.1/', 'http://10.1.0.2/']));
+    }
+
     public function testOneProjectCanBeStopped(): void
     {
         $this->site($this->project, 'shop.example');

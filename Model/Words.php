@@ -58,6 +58,7 @@ final class Words extends Base
             'headers' => e('A header needs a plain name and a Vault reference. It looks like vault://12/password.'),
             'headers_http' => e('A header from Vault is only sent to an https address.'),
             'vault_off' => e('Vault is not handing anything out. An administrator can turn on its Server sharing.'),
+            'vault_text' => e('This site gets a header from Vault. Only someone who can open that entry can change the text to look for.'),
             'vault_entry' => e('You can only use an entry if you can open it in Vault yourself. Ask its owner to share it with you.'),
             default => e('This could not be saved.'),
         };

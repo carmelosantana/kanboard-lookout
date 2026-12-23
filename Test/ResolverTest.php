@@ -84,8 +84,20 @@ class ResolverTest extends TestCase
         $good = $head . "\x01a\0\0\x01\0\x01\xc0\x0c" . pack('nnNn', 1, 1, 60, 4) . "\x5d\xb8\xd7\x0e";
         $this->assertSame(['93.184.215.14'], Resolver::answer($good)['ips']);
         for ($cut = strlen($good) - 1; $cut > 0; --$cut) {
-            $this->assertSame([], Resolver::answer(substr($good, 0, $cut))['ips'] ?? []);
+            $this->assertNull(Resolver::answer(substr($good, 0, $cut)));
         }
+        $flags = static fn (int $f): string => substr_replace($good, pack('n', $f), 2, 2);
+        $this->assertNull(Resolver::answer($flags(0x8380)), 'cut short by the server');
+        $this->assertNull(Resolver::answer($flags(0x8980)), 'not an answer to a query');
+        $this->assertNull(Resolver::answer(substr_replace($good, pack('n', 2), 6, 2)), 'a record is missing');
+        $this->assertNull(Resolver::answer(substr_replace($good, pack('n', 3), 17, 2)), 'another class');
+
+        $record = static fn (string $owner, int $type, string $data): string => $owner . pack('nnNn', $type, 1, 60, strlen($data)) . $data;
+        $many = static fn (string ...$records): array => Resolver::answer(substr_replace($head, pack('n', count($records)), 6, 2) . "\x01a\0\0\x01\0\x01" . implode('', $records))['ips'];
+        $ip = "\x5d\xb8\xd7\x0e";
+        $this->assertSame([], $many($record("\x01b\0", 1, $ip)), 'an address of a name nobody asked about');
+        $this->assertSame(['93.184.215.14'], $many($record("\x01c\0", 1, $ip), $record("\x01a\0", 5, "\x01b\0"), $record("\x01b\0", 5, "\x01c\0"), $record("\x01d\0", 1, "\x0a\0\0\x01")), 'through its aliases, in any order');
+        $this->assertSame([], $many($record("\x01a\0", 5, "\x01b\0"), $record("\x01b\0", 5, "\x01a\0")), 'aliases in a circle');
         mt_srand(3);
         for ($i = 0; $i < 3000; ++$i) {
             $bad = $good;

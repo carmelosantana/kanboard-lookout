@@ -162,6 +162,14 @@ final class Monitors extends Base
                 return 'headers';
             }
         }
+        // A page that repeats its headers would answer guesses at one, so a new text is for who may read them all.
+        if ($options['text'] !== '' && $options['text'] !== self::options($monitor)['text']) {
+            foreach ($options['headers'] as $ref) {
+                if ($this->lookoutSecrets->refusal($user, $ref) !== null) {
+                    return 'vault_text';
+                }
+            }
+        }
         $this->update($monitor, $values + ['options' => json_encode($options, JSON_THROW_ON_ERROR)]);
 
         return null;

@@ -4,6 +4,7 @@ namespace Kanboard\Plugin\Lookout\Test;
 
 use Kanboard\Core\Security\Role;
 use Kanboard\Plugin\Lookout\Model\Monitors;
+use PHPUnit\Framework\Attributes\DataProvider;
 
 require_once __DIR__ . '/LookoutTestCase.php';
 
@@ -581,6 +582,67 @@ class SweepTest extends LookoutTestCase
         sort($this->mails);
         $this->assertSame(['ana', 'mia', 'zoe'], $this->mails, 'each of them once');
         $this->assertSame(['sent'], array_column($this->rows('outbox'), 'outcome'));
+    }
+
+    public function testNewsNeverFollowsATaskIntoAnotherProject(): void
+    {
+        $project = $this->project();
+        $other = $this->project('Second');
+        $this->site($project, 'shop.example | Shop');
+        $this->net['shop.example'] = self::BROKEN;
+        $this->sweep();
+        $task = (int) $this->rows('incidents')[0]['task_id'];
+        $this->container['db']->table('tasks')->eq('id', $task)->update(['project_id' => $other]);
+        $this->net = [];
+        $this->sweep();
+        $this->assertSame([], $this->container['commentModel']->getAll($task));
+        $this->assertNull($this->rows('incidents')[0]['task_id'], 'it is not this incident\'s task any more');
+
+        $this->net['shop.example'] = self::DEAD;
+        foreach (range(1, 7) as $minute) {
+            $this->sweep();
+        }
+        $this->assertSame([], $this->container['commentModel']->getAll($task));
+        $tasks = $this->container['db']->table('tasks')->eq('project_id', $project)->findAll();
+        $this->assertSame(['Shop is down'], array_column($tasks, 'title'), 'an outage that comes back gets a new one at home');
+        $this->assertSame((int) $tasks[0]['id'], (int) $this->rows('incidents')[0]['task_id']);
+    }
+
+    /** @return iterable<string, array{\Closure, \Closure}> what holds an alert, and what lets it go */
+    public static function holds(): iterable
+    {
+        $monitor = static fn (array $values): \Closure => static function (self $t, int $project, int $id) use ($values): void {
+            $t->container['lookoutMonitors']->update($t->monitor($id), array_map(static fn (?int $v): ?int => $v === null ? null : $t->now + $v, $values));
+        };
+        $settings = static fn (array $values): \Closure => static fn (self $t, int $project) => $t->container['lookoutSettings']->saveProject($project, $values);
+        yield 'channel turned off' => [$settings(['task' => false]), $settings(['task' => true])];
+        yield 'project closed' => [static fn (self $t, int $project) => $t->container['projectModel']->disable($project), static fn (self $t, int $project) => $t->container['projectModel']->enable($project)];
+        yield 'paused' => [$monitor(['paused_at' => 0]), $monitor(['paused_at' => null])];
+        yield 'muted' => [$monitor(['muted_until' => 9999]), $monitor(['muted_until' => null])];
+        yield 'maintenance' => [$monitor(['held_until' => 9999]), $monitor(['held_until' => null])];
+    }
+
+    #[DataProvider('holds')]
+    public function testAnAlertThatWaitsFollowsTheSettingsOfNow(\Closure $hold, \Closure $free): void
+    {
+        $project = $this->project();
+        $id = $this->site($project, 'shop.example');
+        $this->net['shop.example'] = function (): array {
+            $this->now += 17; // two of these and the wait between them leave no time for the alert
+
+            return self::BROKEN;
+        };
+        $this->sweep();
+        $this->net['shop.example'] = self::BROKEN;
+        $this->assertSame([[0, null]], array_map(static fn (array $r): array => [(int) $r['tries'], $r['sent_at']], $this->rows('outbox')));
+
+        $hold($this, $project, $id);
+        $this->sweep();
+        $this->assertSame(0, $this->container['db']->table('tasks')->count());
+        $this->assertNull($this->rows('outbox')[0]['sent_at'], 'it waits');
+        $free($this, $project, $id);
+        $this->sweep();
+        $this->assertSame(1, $this->container['db']->table('tasks')->count());
     }
 
     private function keepRunning(int $seconds): void

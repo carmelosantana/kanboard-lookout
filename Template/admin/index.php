@@ -40,8 +40,14 @@ $toggle = function (string $name, array $words, bool $on, int $since = 0): void 
             <div data-slot="setting" data-kind="list" data-width="full">
                 <label for="lk-ranges"><?= t('Open ranges') ?></label>
                 <p class="form-help" data-part="desc" id="lk-ranges-desc"><?= t('One in each line, like 10.1.0.0/16. Any project manager can then have this server ask addresses in them, so open as little as you need.') ?></p>
-                <div data-part="control"><div data-slot="list-editor"><textarea id="lk-ranges" name="ranges" rows="3" spellcheck="false" aria-describedby="lk-ranges-desc lk-ranges-error"<?= $error === null ? '' : ' aria-invalid="true"' ?>><?= $e($ranges) ?></textarea></div>
-                    <p data-part="error" id="lk-ranges-error"<?= $error === null ? ' hidden' : '' ?>><?= $e($error) ?></p></div>
+                <div data-part="control"><div data-slot="list-editor"><textarea id="lk-ranges" name="ranges" rows="3" spellcheck="false" aria-describedby="lk-ranges-desc lk-ranges-error"<?= isset($errors['ranges']) ? ' aria-invalid="true"' : '' ?>><?= $e($ranges) ?></textarea></div>
+                    <p data-part="error" id="lk-ranges-error"<?= isset($errors['ranges']) ? '' : ' hidden' ?>><?= $e($errors['ranges'] ?? '') ?></p></div>
+            </div>
+            <div data-slot="setting" data-kind="list" data-width="full">
+                <label for="lk-own"><?= t('More addresses of this server') ?></label>
+                <p class="form-help" data-part="desc" id="lk-own-desc"><?= t('Lookout finds the addresses of this machine itself. Add the ones it can\'t see, one in each line: the public address of your router, or the Docker host. A private one is never asked, a public one only on ports 80 and 443.') ?></p>
+                <div data-part="control"><div data-slot="list-editor"><textarea id="lk-own" name="own" rows="2" spellcheck="false" aria-describedby="lk-own-desc lk-own-error"<?= isset($errors['own']) ? ' aria-invalid="true"' : '' ?>><?= $e($own) ?></textarea></div>
+                    <p data-part="error" id="lk-own-error"<?= isset($errors['own']) ? '' : ' hidden' ?>><?= $e($errors['own'] ?? '') ?></p></div>
             </div>
         </div></section>
         <section data-slot="settings-section" id="lk-agents-section"><header><h3><?= t('Agents') ?></h3></header><div data-part="body">

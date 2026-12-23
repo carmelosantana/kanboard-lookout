@@ -9,7 +9,8 @@ use Kanboard\Plugin\Lookout\Model\Settings;
 /** The whole server's switches and limits. Administrators only, and only in the page. */
 final class LookoutAdminController extends BaseController
 {
-    public function index(?string $error = null, ?array $values = null): void
+    /** @param array<string, string> $errors by field */
+    public function index(array $errors = [], ?array $values = null): void
     {
         $settings = $this->lookoutSettings;
         $limits = [];
@@ -17,9 +18,9 @@ final class LookoutAdminController extends BaseController
             $limits[$name] = $values[$name] ?? $settings->limit($name);
         }
         $this->response->html($this->helper->layout->config('Lookout:admin/index', [
-            'title' => t('Settings') . ' &gt; Lookout', 'error' => $error, 'limits' => $limits,
+            'title' => t('Settings') . ' &gt; Lookout', 'errors' => $errors, 'limits' => $limits,
             'stops' => array_combine(Settings::SWITCHES, array_map($settings->stoppedAt(...), Settings::SWITCHES)),
-            'ranges' => $values['ranges'] ?? implode("\n", $settings->savedRanges()), 'agents' => $settings->agentsMayPause(),
+            'ranges' => $values['ranges'] ?? implode("\n", $settings->savedRanges()), 'own' => $values['own'] ?? implode("\n", $settings->ownAddresses()), 'agents' => $settings->agentsMayPause(),
             'engine' => $this->lookoutOverview->engine($this->now()), 'now' => $this->now(), 'mail' => $this->lookoutOutside->mailWorks(),
             'counts' => ['monitors' => $this->db->table('lookout_monitors')->count(), 'open' => $this->db->table('lookout_incidents')->isNull('ended_at')->count(), 'waiting' => $this->db->table('lookout_outbox')->isNull('sent_at')->count()],
             'projects' => $this->projects(),
@@ -30,9 +31,11 @@ final class LookoutAdminController extends BaseController
     {
         $this->posted();
         $values = $this->request->getRawFormValues();
-        $wrong = $this->lookoutSettings->saveRanges(is_string($values['ranges'] ?? null) ? $values['ranges'] : '');
+        $lists = array_map(static fn (string $name): string => is_string($values[$name] ?? null) ? $values[$name] : '', ['ranges', 'own']);
+        $wrong = $this->lookoutSettings->saveAddresses(...$lists);
         if ($wrong !== null) {
-            $this->index(e('%s is not a private range. Write it like 10.1.0.0/16.', mb_substr($wrong, 0, 60)), $values);
+            $what = mb_substr($wrong[1], 0, 60);
+            $this->index([$wrong[0] => $wrong[0] === 'own' ? e('%s is not an IP address.', $what) : e('%s is not a private range. Write it like 10.1.0.0/16.', $what)], array_combine(['ranges', 'own'], $lists) + $values);
 
             return;
         }

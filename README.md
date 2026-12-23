@@ -3,7 +3,8 @@
 Lookout watches your websites and scheduled jobs from your own Kanboard. When one goes down, the project gets a task,
 an email or a webhook message, once, and hears again when it is back.
 
-Requires Kanboard 1.2.47 or later and PHP 8.4 or later. Works on SQLite, MariaDB/MySQL and PostgreSQL.
+Requires Kanboard 1.2.47 or later and PHP 8.4 or later. Works on SQLite, MariaDB/MySQL and PostgreSQL. It looks names
+up through `/etc/resolv.conf`, so it runs on Linux, macOS, BSD and in Docker, but not on Windows.
 
 | Plugin | Needed? | For |
 | --- | --- | --- |
@@ -52,8 +53,9 @@ Managers choose for each project where alerts go, under **Alerts**.
 | Webhook | A message to Slack, Discord or your own service. Its address stays in Vault and Lookout keeps only the reference. |
 
 Vault entries for the webhook and for request headers have to be shared with Lookout, and you can only use one that you
-can open in Vault yourself. A header is sent over https only, to the site it was set for. When a website moves to
-another domain in Footfall, Lookout follows it without the headers, so set them again.
+can open in Vault yourself. The same goes for changing the text to look for on a site that gets a header. A header is
+sent over https only, to the site it was set for. When a website moves to another domain in Footfall, Lookout follows
+it without the headers, so set them again.
 
 Each piece of news is sent once on each channel. What a run has no time for goes out first in the next one. Above 20
 messages an hour in a project, the rest go out together.
@@ -76,7 +78,8 @@ An agent also needs the project role of the row, like anyone else.
 Administrators find the switches and limits in **Settings → Lookout**: stop the checks, the alerts, one channel or one
 project, set how much is kept, and open private address ranges. All private ranges are closed until then. Always
 closed are loopback, the server's own private addresses, cloud metadata addresses and every port except 80, 443, 8080
-and 8443. A website that shares the server's public address can be watched on ports 80 and 443.
+and 8443. A website that shares the server's public address can be watched on ports 80 and 443. Lookout can't
+see an address that belongs to your router or the Docker host, so add those under **More addresses of this server**.
 
 ## API
 

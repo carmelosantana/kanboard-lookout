@@ -21,11 +21,13 @@ while (true) {
         $name === 'alias.example', $name === 'forged.example' => $type === 1 ? ['93.184.215.30'] : [],
         default => [],
     };
-    $records = $name === 'alias.example' ? "\xc0\x0c" . pack('nnNn', 5, 1, 60, 8) . "\x05other\xc0\x12" : '';
+    $owner = "\xc0\x0c";
+    $records = $name === 'alias.example' ? $owner . pack('nnNn', 5, 1, 60, 8) . "\x05other\xc0\x12" : '';
+    $owner = $records === '' ? $owner : pack('n', 0xc000 | 12 + strlen($question) + 12);
     $count = $records === '' ? 0 : 1;
     foreach ($ips as $ip) {
         $data = inet_pton($ip);
-        $records .= "\xc0\x0c" . pack('nnNn', $type, 1, 60, strlen($data)) . $data;
+        $records .= $owner . pack('nnNn', $type, 1, 60, strlen($data)) . $data;
         ++$count;
     }
     $id = substr($packet, 0, 2);
