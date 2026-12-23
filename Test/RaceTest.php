@@ -48,6 +48,8 @@ class RaceTest extends Base
 
         $this->assertCount(3, array_keys($this->race('test'), 'null', true), 'three tests in a minute');
 
+        $this->assertCount(1, array_keys($this->race('first'), '1', true), 'one first check');
+
         for ($i = 2; $i < Incidents::NOTES; ++$i) {
             $this->pdo()->exec("INSERT INTO lookout_events (project_id, monitor_id, incident_id, at, kind, body) VALUES (1, 1, 1, 1, 'note', 'x')");
         }

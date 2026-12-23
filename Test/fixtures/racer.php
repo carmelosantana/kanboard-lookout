@@ -3,6 +3,7 @@
 use Kanboard\Core\Plugin\SchemaHandler;
 use Kanboard\Plugin\Lookout\Net\AddressGuard;
 use Kanboard\ServiceProvider;
+use Pimple\Container;
 
 $task = json_decode($argv[1], true);
 foreach ($task['constants'] as $name => $value) {
@@ -14,7 +15,7 @@ $loader = new Composer\Autoload\ClassLoader();
 $loader->addPsr4('Kanboard\Plugin\\', PLUGINS_DIR);
 $loader->register();
 $_SESSION = [];
-$container = new Pimple\Container();
+$container = new Container();
 foreach (['Cache', 'Helper', 'Authentication', 'Database', 'Class', 'Notification', 'Route', 'Avatar', 'Filter', 'Formatter', 'Job', 'Queue', 'Logging', 'ExternalTask', 'Action', 'EventDispatcher'] as $name) {
     $class = "Kanboard\\ServiceProvider\\{$name}Provider";
     $container->register(new $class());
@@ -27,6 +28,11 @@ $container['lookoutSecrets'] = static fn (): object => new class {
     {
         return 'https://hooks.example/';
     }
+
+    public function headers(): array
+    {
+        return [];
+    }
 };
 if ($task['call'] === 'prepare') {
     $container['db'];
@@ -38,6 +44,37 @@ if ($task['call'] === 'prepare') {
     $container['lookoutIncidents']->open($container['lookoutMonitors']->find($made['id']), time(), time(), 'timeout', null);
     exit('ready');
 }
+$container['lookoutAccess'] = static fn (Container $c): object => new class ($c) {
+    public function __construct(private Container $c)
+    {
+    }
+
+    public function monitor(string $action, int $id): array
+    {
+        return $this->c['lookoutMonitors']->find($id);
+    }
+
+    public function userId(): int
+    {
+        return 1;
+    }
+
+    public function isPage(): bool
+    {
+        return true;
+    }
+
+    public function isMcp(): bool
+    {
+        return false;
+    }
+};
+$asked = 0;
+$container['lookoutAsk'] = $container->protect(static function (array $specs) use (&$asked): array {
+    $asked += count($specs);
+
+    return []; // no answer yet
+});
 $n = $task['with'];
 $now = $task['now'];
 $container['db']->table('settings')->count();
@@ -49,5 +86,6 @@ echo json_encode(match ($task['call']) {
     'same' => $container['lookoutMonitors']->add(1, 'same.example', $now),
     'test' => $container['lookoutAlerts']->test(1, 'hook', 1, $now),
     'note' => $container['lookoutIncidents']->note($container['lookoutIncidents']->find(1), "Note $n", 1, $now),
+    'first' => [$container['lookoutActions']->first([1]), $asked][1],
     'choice' => $container['lookoutSettings']->saveProject(1, [['task', 'email', 'footfall', 'stopped', 'left', 'refused'][$n % 6] => [false, true, false, 7, [7], [7 => 'dns']][$n % 6]]),
 });

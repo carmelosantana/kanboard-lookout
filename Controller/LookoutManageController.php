@@ -173,6 +173,7 @@ final class LookoutManageController extends BaseController
         $project = $this->posted();
         $this->needs('create', $project);
         $this->attempt(function () use ($project): void {
+            $this->lookoutActions->countLookup($project);
             $added = $this->lookoutSites->watch($project, $this->number('site'), $this->now(), $this->lookoutAccess->userId());
             if (isset($added['refused'])) {
                 throw new InvalidArgumentException(Words::refused($added['refused']));

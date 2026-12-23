@@ -64,6 +64,7 @@ function indexes(): array
         'lookout_incidents_project' => ['lookout_incidents', 'project_id, ended_at'],
         'lookout_incidents_monitor' => ['lookout_incidents', 'monitor_id, started_at'],
         'lookout_events_project' => ['lookout_events', 'project_id, id'],
+        'lookout_events_kind' => ['lookout_events', 'kind, user_id, at'],
         'lookout_events_incident' => ['lookout_events', 'incident_id'],
         'lookout_outbox_due' => ['lookout_outbox', 'sent_at, due_at'],
         'lookout_outbox_project' => ['lookout_outbox', 'project_id, channel, sent_at'],

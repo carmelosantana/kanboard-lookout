@@ -186,6 +186,48 @@ class ActionsTest extends LookoutTestCase
         $this->assertRefused(fn () => $a->checkNow($this->site($this->project, 'one-too-many.example', [], true)));
     }
 
+    public function testFirstChecksAreClaimedOnceAndLimitedPerPerson(): void
+    {
+        $this->actAs($this->users['manager']);
+        $a = $this->container['lookoutActions'];
+        $this->container['lookoutSettings']->saveLimits(['per_project' => 100]);
+        $this->container['memoryCache']->flush();
+        $cursor = $a->changes($this->project, 0)['cursor'];
+        $id = $this->site($this->project, 'slow.example', [], true);
+        $this->net['slow.example'] = null; // still on its way
+        $this->asked = [];
+        $a->first([$id]);
+        $a->first([$id]);
+        $this->assertSame(['slow.example'], $this->asked);
+
+        foreach (range(1, 45) as $i) {
+            $ids[] = $this->site($this->project, "s$i.example", [], true);
+        }
+        foreach ($ids as $id) {
+            $a->first([$id]);
+        }
+        $this->assertCount(40, $this->asked, 'the next run checks the rest');
+        $a->remove(array_slice($ids, 0, 20));
+        $a->first([$ids[44]]);
+        $this->assertCount(40, $this->asked, 'removing them gives nothing back');
+        $this->assertSame([], array_intersect(['first', 'lookup'], array_column($a->changes($this->project, $cursor)['changes'], 'kind')), 'and it is news to nobody');
+        $this->now += 61;
+        $a->first([$ids[44]]);
+        $this->assertCount(41, $this->asked);
+    }
+
+    public function testLookingUpNamesIsLimitedPerPerson(): void
+    {
+        $this->actAs($this->users['manager']);
+        $a = $this->container['lookoutActions'];
+        foreach (range(1, 30) as $i) {
+            $a->create($this->project, ['http://10.0.0.1/']);
+        }
+        $this->assertRefused(fn () => $a->create($this->project, ['http://10.0.0.1/']));
+        $this->now += 61;
+        $a->create($this->project, ['http://10.0.0.1/']);
+    }
+
     public function testChangesAreReadWithACursor(): void
     {
         $this->actAs($this->users['member']);
