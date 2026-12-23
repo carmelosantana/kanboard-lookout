@@ -663,13 +663,56 @@ class SweepTest extends LookoutTestCase
         $this->site($project, 'shop.example');
         $this->net['shop.example'] = self::BROKEN;
         $this->sweep();
-        $this->assertCount(2, $this->mails);
+        $this->assertCount(1, $this->mails);
         $slow = 0;
         $this->sweep();
         $this->sweep();
         sort($this->mails);
         $this->assertSame(['ana', 'mia', 'zoe'], $this->mails, 'each of them once');
         $this->assertSame(['sent'], array_column($this->rows('outbox'), 'outcome'));
+    }
+
+    public function testAProjectWithManyManagersLetsOthersHaveTheirMail(): void
+    {
+        foreach (['First' => ['ana', 'bea', 'cleo', 'dora', 'eve'], 'Second' => ['zoe']] as $name => $managers) {
+            $project = $this->project($name);
+            $this->container['lookoutSettings']->saveProject($project, ['email' => true, 'task' => false]);
+            foreach ($managers as $manager) {
+                $this->member($project, $this->login($manager), Role::PROJECT_MANAGER);
+            }
+            $this->site($project, "$name.example");
+            $this->net[strtolower($name) . '.example'] = self::BROKEN;
+        }
+        $this->container['lookoutMail'] = $this->container->protect(function (array $user): bool {
+            $this->mails[] = $user['username'];
+            $this->now += 20;
+
+            return true;
+        });
+        $this->sweep();
+        $this->sweep();
+        $this->assertContains('zoe', array_slice($this->mails, 0, 2));
+        foreach (range(1, 5) as $run) {
+            $this->sweep();
+        }
+        sort($this->mails);
+        $this->assertSame(['ana', 'bea', 'cleo', 'dora', 'eve', 'zoe'], $this->mails);
+    }
+
+    public function testWhatGotNoAnswerGoesBehindTheOthers(): void
+    {
+        $this->container['lookoutSettings']->saveLimits(['per_minute' => 1]);
+        $this->container['memoryCache']->flush();
+        $project = $this->project();
+        $id = $this->site($project, 'a.example');
+        $this->site($project, 'b.example');
+        $next = $this->monitor($id)['next_at'];
+        $this->net = ['a.example' => null, 'b.example' => null]; // there was no time for them
+        foreach (range(1, 4) as $run) {
+            $this->sweep();
+        }
+        $this->assertSame(['a.example', 'b.example', 'a.example', 'b.example'], $this->asked);
+        $this->assertSame($next, $this->monitor($id)['next_at'], 'and stays overdue, so the page says nobody checked');
     }
 
     /** @return iterable<string, array{\Closure}> */

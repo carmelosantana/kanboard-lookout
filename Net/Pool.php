@@ -27,8 +27,9 @@ final class Pool
      * @param ?Closure(): bool $stopped the kill switch, read before every request
      * @param ?Closure(array-key): bool $skip whether this one may no longer be asked, read before every request
      * @param array<int, mixed> $extra more curl options, for a test's own server
+     * @param ?Resolver $names looks names up while other checks go on. The probes' guard has to use the same one.
      */
-    public function __construct(private readonly ?Closure $stopped = null, private readonly ?Closure $skip = null, private readonly array $extra = [])
+    public function __construct(private readonly ?Closure $stopped = null, private readonly ?Closure $skip = null, private readonly array $extra = [], private readonly ?Resolver $names = null)
     {
     }
 
@@ -42,10 +43,19 @@ final class Pool
         $multi = curl_multi_init();
         $running = new SplObjectStorage();
         $busy = [];
+        $named = []; // [key, probe, whether it has asked before], while its name is looked up
         $ready = []; // [key, probe, options, address, whether it has asked before]
         $results = $used = [];
 
         while (true) {
+            foreach ($named as $i => [$key, $probe, $began]) {
+                if (!$began && $deadline !== null && microtime(true) >= $deadline) {
+                    unset($named[$i]);
+                } elseif ($this->names->ready($probe->name())) {
+                    unset($named[$i]);
+                    $this->queue($key, $probe, $began, $deadline, $ready, $results);
+                }
+            }
             while (count($running) < self::AT_ONCE) {
                 $next = null;
                 foreach ($ready as $i => $next) {
@@ -57,7 +67,7 @@ final class Pool
                 if ($next !== null) {
                     unset($ready[$i]);
                     if ($this->stopped !== null && ($this->stopped)()) {
-                        $probes = $ready = [];
+                        $probes = $ready = $named = [];
                         break;
                     }
                     if ($this->skip !== null && ($this->skip)($next[0])) {
@@ -73,19 +83,24 @@ final class Pool
                     $used[$key] ??= (object) ['headers' => 0, 'download' => 0, 'unpacked' => 0];
                     $answer = (object) ['location' => '', 'body' => '', 'full' => false, 'download' => 0];
                     $running[self::start($multi, $this->extra + $options, $answer, $used[$key])] = [$key, $probe, $address, $answer];
-                } elseif ($probes !== [] && count($ready) < self::AHEAD && ($deadline === null || microtime(true) < $deadline)) {
+                } elseif ($probes !== [] && count($ready) + count($named) < self::AHEAD && ($deadline === null || microtime(true) < $deadline)) {
                     $key = array_key_first($probes);
-                    $this->queue($key, $probes[$key], false, $ready, $results);
-                    unset($probes[$key]);
-                    if ($deadline !== null && ($results[$key]['error'] ?? '') === 'dns' && microtime(true) >= $deadline) {
-                        unset($results[$key]); // the time was up, which says nothing about the name
+                    if ($this->mustWait($probes[$key])) {
+                        $named[] = [$key, $probes[$key], false];
+                    } else {
+                        $this->queue($key, $probes[$key], false, $deadline, $ready, $results);
                     }
+                    unset($probes[$key]);
                 } else {
                     break;
                 }
             }
             if (count($running) === 0) {
-                break;
+                if ($named === []) {
+                    break;
+                }
+                $this->names->wait(0.2);
+                continue;
             }
 
             curl_multi_exec($multi, $active);
@@ -96,10 +111,17 @@ final class Pool
                 --$busy[$address];
                 $probe->answer(self::read($handle, $info['result'], $answer));
                 curl_multi_remove_handle($multi, $handle);
-                $this->queue($key, $probe, true, $ready, $results);
+                if ($this->mustWait($probe)) {
+                    $named[] = [$key, $probe, true];
+                } else {
+                    $this->queue($key, $probe, true, $deadline, $ready, $results);
+                }
             }
-            if (count($running) > 0 && curl_multi_select($multi, 0.2) === -1) {
+            if (count($running) > 0 && curl_multi_select($multi, $named === [] ? 0.2 : 0.02) === -1) {
                 usleep(5_000);
+            }
+            if ($named !== []) {
+                $this->names->wait(0);
             }
         }
 
@@ -108,12 +130,23 @@ final class Pool
         return $results;
     }
 
+    private function mustWait(Probe $probe): bool
+    {
+        $name = $this->names === null ? null : $probe->name();
+
+        return $name !== null && !$this->names->ready($name);
+    }
+
     /** Asks the probe for its next request, which goes to the front so a check that began ends soon. */
-    private function queue(int|string $key, Probe $probe, bool $began, array &$ready, array &$results): void
+    private function queue(int|string $key, Probe $probe, bool $began, ?float $deadline, array &$ready, array &$results): void
     {
         $options = $probe->request();
         if ($options === null) {
-            $results[$key] = $probe->result();
+            $result = $probe->result();
+            // When the time was up, a missing name says nothing about the site.
+            if ($result['error'] !== 'dns' || $deadline === null || microtime(true) < $deadline) {
+                $results[$key] = $result;
+            }
         } elseif ($began) {
             array_unshift($ready, [$key, $probe, $options, self::address($options), true]);
         } else {

@@ -6,6 +6,7 @@ use Kanboard\Plugin\Lookout\Net\AddressGuard;
 use Kanboard\Plugin\Lookout\Net\Outside;
 use Kanboard\Plugin\Lookout\Net\Pool;
 use Kanboard\Plugin\Lookout\Net\Probe;
+use Kanboard\Plugin\Lookout\Net\Resolver;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
@@ -13,6 +14,7 @@ require_once __DIR__ . '/../Net/AddressGuard.php';
 require_once __DIR__ . '/../Net/Probe.php';
 require_once __DIR__ . '/../Net/Pool.php';
 require_once __DIR__ . '/../Net/Outside.php';
+require_once __DIR__ . '/../Net/Resolver.php';
 
 /** The pool against a real server on this machine. */
 class PoolTest extends TestCase
@@ -137,6 +139,32 @@ class PoolTest extends TestCase
 
         $this->assertSame([], $this->pool()->run([$slow(), $slow()], microtime(true) + 0.1));
         $this->assertSame('dns', $this->pool()->run([$slow()], microtime(true) + 5)[0]['error']);
+    }
+
+    public function testNamesThatNeverAnswerHoldUpNobodyElse(): void
+    {
+        $names = proc_open([PHP_BINARY, __DIR__ . '/fixtures/names.php'], [['file', '/dev/null', 'r'], ['pipe', 'w'], ['file', '/dev/null', 'w']], $pipes);
+        try {
+            $resolver = new Resolver('nameserver 127.0.0.1', '', (int) fgets($pipes[1]));
+            $guard = new AddressGuard([], $resolver->of(...), own: []);
+            $probe = static fn (string $url, int $timeout = 10): Probe => new Probe(['url' => $url, 'timeout' => $timeout], $guard);
+            $pool = new Pool(null, null, [CURLOPT_CONNECT_TO => ['::127.0.0.1:' . self::$port]], $resolver);
+
+            $end = microtime(true) + 1;
+            $resolver->begin($end);
+            $results = $pool->run([...array_map(static fn (int $i): Probe => $probe("http://dead$i.example/"), range(1, 60)), 'fine' => $probe('http://s1.example/ok')], $end);
+            $this->assertSame(['fine'], array_keys($results), 'and those there was no time for are not called broken');
+            $this->assertTrue($results['fine']['ok']);
+
+            $end = microtime(true) + 20;
+            $resolver->begin($end);
+            $results = $pool->run(['slow' => $probe('http://s2.example/slow/1500', 2), 'lost' => $probe('http://s3.example/lost'), 'lost too' => $probe('http://s4.example/lost')], $end);
+            $this->assertTrue($results['slow']['ok'], 'a redirect to such a name takes no time from others under way');
+            $this->assertSame(['dns', 'dns'], [$results['lost']['error'], $results['lost too']['error']]);
+        } finally {
+            proc_terminate($names);
+            proc_close($names);
+        }
     }
 
     public function testTheKillSwitchIsReadBeforeEveryRequest(): void

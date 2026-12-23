@@ -45,6 +45,12 @@ final class Probe
         $this->url = $spec['url'];
     }
 
+    /** The name that has to be looked up before the next request, if any. */
+    public function name(): ?string
+    {
+        return $this->done ? null : AddressGuard::names([$this->url])[0] ?? null;
+    }
+
     /** The next request as curl options, or null when the check is over. @return array<int, mixed>|null */
     public function request(): ?array
     {

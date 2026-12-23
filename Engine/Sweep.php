@@ -56,6 +56,10 @@ final class Sweep extends Base
     public function check(array $monitors, int $deadline, bool $wait): int
     {
         $round = $this->ask($monitors, $deadline);
+        $without = array_column(array_diff_key($monitors, $round), 'id');
+        if ($without !== []) { // they stay due, behind those that wait already
+            $this->db->table(Monitors::TABLE)->in('id', $without)->update(['turn_at' => $this->now()]);
+        }
         $ours = $this->ours($monitors, $round, $deadline);
         $again = [];
         foreach ($monitors as $i => $monitor) {
@@ -77,14 +81,11 @@ final class Sweep extends Base
     /** @return list<array> */
     private function due(int $now): array
     {
-        $stopped = array_filter($this->db->table('lookout_projects')->findAllByColumn('project_id'), fn (mixed $id): bool => $this->lookoutSettings->project((int) $id)['stopped'] > 0);
-        $due = $this->db->table(Monitors::TABLE)->columns(Monitors::TABLE . '.*')->join('projects', 'id', 'project_id')
-            ->eq('projects.is_active', 1)->eq(Monitors::TABLE . '.kind', 'web')->isNull(Monitors::TABLE . '.paused_at')->lte(Monitors::TABLE . '.next_at', $now);
-        if ($stopped !== []) {
-            $due->notIn(Monitors::TABLE . '.project_id', array_values($stopped));
-        }
+        $stopped = array_values(array_filter($this->db->table('lookout_projects')->findAllByColumn('project_id'), fn (mixed $id): bool => $this->lookoutSettings->project((int) $id)['stopped'] > 0));
 
-        return $due->asc(Monitors::TABLE . '.next_at')->asc(Monitors::TABLE . '.id')->limit($this->lookoutSettings->limit('per_minute'))->findAll();
+        return $this->db->execute("SELECT m.* FROM lookout_monitors m JOIN projects p ON p.id = m.project_id
+            WHERE p.is_active = ? AND m.kind = 'web' AND m.paused_at IS NULL AND m.next_at <= ?" . ($stopped === [] ? '' : ' AND m.project_id NOT IN (' . implode(', ', array_map(intval(...), $stopped)) . ')') . '
+            ORDER BY CASE WHEN m.turn_at > m.next_at THEN m.turn_at ELSE m.next_at END, m.id LIMIT ' . $this->lookoutSettings->limit('per_minute'), [1, $now])->fetchAll(\PDO::FETCH_ASSOC);
     }
 
     /**

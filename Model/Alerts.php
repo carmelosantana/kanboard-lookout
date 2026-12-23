@@ -221,14 +221,14 @@ final class Alerts extends Base
 
     /**
      * Webhooks last, because only they wait for a server of the project's choice, and whoever was served longest ago
-     * first. A failed try counts as served.
+     * first. A failed try counts as served, and so does a mail that only some have yet.
      *
      * @param array<string, array> $groups by project and channel
      */
     private function fairly(array $groups): array
     {
         $served = [];
-        foreach ($groups === [] ? [] : $this->db->execute('SELECT project_id, channel, MAX(CASE WHEN sent_at IS NOT NULL THEN sent_at WHEN tries > 0 THEN due_at ELSE 0 END) AS served FROM lookout_outbox GROUP BY project_id, channel')->fetchAll(\PDO::FETCH_ASSOC) as $row) {
+        foreach ($groups === [] ? [] : $this->db->execute('SELECT project_id, channel, MAX(turn_at) AS served FROM lookout_outbox GROUP BY project_id, channel')->fetchAll(\PDO::FETCH_ASSOC) as $row) {
             $served[$row['project_id'] . ' ' . $row['channel']] = (int) $row['served'];
         }
         uksort($groups, static fn (string $a, string $b): int => [str_ends_with($a, 'hook'), $served[$a] ?? 0] <=> [str_ends_with($b, 'hook'), $served[$b] ?? 0]);
@@ -279,14 +279,14 @@ final class Alerts extends Base
     private function send(array $rows, bool $digest, int $now, int $deadline): void
     {
         // Claimed first, so two runs at once can't both send it. A crash leaves it to be tried again in five minutes.
-        $rows = array_values(array_filter($rows, fn (array $r): bool => $this->db->execute('UPDATE lookout_outbox SET due_at = ? WHERE id = ? AND due_at = ? AND sent_at IS NULL', [$now + 300, $r['id'], $r['due_at']])->rowCount() === 1));
+        $rows = array_values(array_filter($rows, fn (array $r): bool => $this->db->execute('UPDATE lookout_outbox SET due_at = ?, turn_at = ? WHERE id = ? AND due_at = ? AND sent_at IS NULL', [$now + 300, ($this->lookoutClock)(), $r['id'], $r['due_at']])->rowCount() === 1));
         if ($rows === []) {
             return;
         }
         try {
             $sent = match ($rows[0]['channel']) {
                 'task' => $this->toTask($rows),
-                'email' => $this->toEmail($rows, $deadline),
+                'email' => $this->toEmail($rows, min($deadline, ($this->lookoutClock)() + self::LONGEST)), // the rest of a long list waits its turn
                 'hook' => $this->toHook($rows, $this->time($deadline)),
             };
         } catch (Throwable $e) {

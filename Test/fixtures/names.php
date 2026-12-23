@@ -1,5 +1,5 @@
 <?php
-// A name server for ResolverTest. Prints its port. dead.example never gets an answer, flaky.example only the second time.
+// A name server for ResolverTest. Prints its port. Names that start with dead never get an answer, flaky.example only the second time.
 $socket = stream_socket_server('udp://127.0.0.1:0', $errno, $message, STREAM_SERVER_BIND);
 fwrite(STDOUT, substr(strrchr(stream_socket_get_name($socket, false), ':'), 1) . "\n");
 $seen = [];
@@ -12,7 +12,7 @@ while (true) {
     $type = unpack('n', $packet, $at + 1)[1];
     $question = substr($packet, 12, $at + 5 - 12);
     $seen[$name . $type] = ($seen[$name . $type] ?? 0) + 1;
-    if ($name === 'dead.example' || ($name === 'flaky.example' && $seen[$name . $type] === 1)) {
+    if (str_starts_with($name, 'dead') || ($name === 'flaky.example' && $seen[$name . $type] === 1)) {
         continue;
     }
     $ips = match (true) {

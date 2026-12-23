@@ -59,6 +59,22 @@ class ResolverTest extends TestCase
         $this->assertLessThan(Resolver::SECONDS + 1, microtime(true) - $began);
     }
 
+    public function testADeadNameHoldsUpNobodyElse(): void
+    {
+        $resolver = $this->resolver();
+        $began = microtime(true);
+        $resolver->begin($began + 5);
+        $this->assertFalse($resolver->ready('dead.example'));
+        foreach (['nas', 'both.example', 's1.example'] as $name) {
+            while (!$resolver->ready($name)) {
+                $resolver->wait(0.05);
+            }
+            $this->assertNotSame([], $resolver->of($name));
+        }
+        $this->assertFalse($resolver->ready('dead.example'));
+        $this->assertLessThan(0.5, microtime(true) - $began);
+    }
+
     public function testNothingLastsBeyondTheDeadline(): void
     {
         $resolver = $this->resolver();

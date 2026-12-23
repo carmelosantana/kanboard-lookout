@@ -11,16 +11,19 @@ namespace Kanboard\Plugin\Lookout\Net;
  */
 final class Resolver
 {
-    /** For one batch of names, with every try. */
+    /** For one name, with every try. */
     public const SECONDS = 3.0;
     private const TRIES = 3;
-    private const BATCH = 100;
+    /** Names looked up side by side. Each holds up to three sockets. */
+    private const AT_ONCE = 100;
     private const A = 1;
     private const AAAA = 28;
     private const CNAME = 5;
 
     /** @var array<string, list<string>> */
     private array $known = [];
+    /** @var array<string, \Generator> lookups under way. Each gives the sockets it waits for. */
+    private array $looking = [];
     private ?float $deadline = null;
     private bool $keeps = false;
 
@@ -40,7 +43,7 @@ final class Resolver
      */
     public function begin(float $deadline, array $hosts = []): void
     {
-        $this->known = [];
+        $this->known = $this->looking = [];
         $this->deadline = $deadline;
         $this->keeps = true;
         $this->many($hosts);
@@ -48,7 +51,7 @@ final class Resolver
 
     public function end(): void
     {
-        $this->known = [];
+        $this->known = $this->looking = [];
         $this->deadline = null;
         $this->keeps = false;
     }
@@ -62,59 +65,78 @@ final class Resolver
     /** @param list<string> $hosts @return array<string, list<string>> */
     public function many(array $hosts): array
     {
+        $waiting = $hosts = array_values(array_unique($hosts));
+        while (($waiting = array_filter($waiting, fn (string $host): bool => !$this->ready($host))) !== []) {
+            $this->wait(0.2);
+        }
         $found = array_intersect_key($this->known, array_flip($hosts));
-        $asking = [];
-        foreach (array_unique($hosts) as $host) {
-            if (!isset($found[$host])) {
-                $local = $this->local($host);
-                $local === [] ? $asking[] = $host : $found[$host] = $local;
-            }
-        }
-        foreach (array_chunk($asking, self::BATCH) as $batch) {
-            $found += $this->ask($batch);
-        }
-        if ($this->keeps) {
-            $this->known += $found;
+        if (!$this->keeps) {
+            $this->known = [];
         }
 
         return $found;
     }
 
-    /** @param list<string> $hosts @return array<string, list<string>> */
-    private function ask(array $hosts): array
+    /** Whether of() can answer at once. If not, the lookup starts as soon as there is room, and wait() moves it on. */
+    public function ready(string $host): bool
     {
+        if (!isset($this->known[$host]) && !isset($this->looking[$host]) && count($this->looking) < self::AT_ONCE) {
+            $this->looking[$host] = $this->lookup($host);
+            $this->settle($host);
+        }
+
+        return isset($this->known[$host]);
+    }
+
+    /** Lets the lookups under way go on, for at most this long while nothing arrives. */
+    public function wait(float $seconds): void
+    {
+        $read = array_merge(...array_values(array_map(static fn (\Generator $g): array => $g->current(), $this->looking)));
+        if ($read === []) {
+            return;
+        }
+        $none = null;
+        @stream_select($read, $none, $none, 0, (int) (1_000_000 * $seconds));
+        foreach ($this->looking as $host => $lookup) {
+            $lookup->next();
+            $this->settle($host);
+        }
+    }
+
+    private function settle(string $host): void
+    {
+        if (!$this->looking[$host]->valid()) {
+            $this->known[$host] = $this->looking[$host]->getReturn();
+            unset($this->looking[$host]);
+        }
+    }
+
+    /** @return \Generator<int, list<resource>, void, list<string>> */
+    private function lookup(string $host): \Generator
+    {
+        $local = $this->local($host);
+        if ($local !== []) {
+            return $local;
+        }
         [$servers, $search, $dots] = $this->config();
-        $found = array_fill_keys($hosts, []);
-        $names = []; // host => what is still to be tried for it
-        foreach ($hosts as $host) {
-            $short = substr_count($host, '.') < $dots;
-            $names[$host] = [...($short ? array_map(static fn (string $s): string => $host . '.' . $s, $search) : []), $host];
-        }
+        $names = [...(substr_count($host, '.') < $dots ? array_map(static fn (string $s): string => $host . '.' . strtolower($s), $search) : []), $host];
         $end = min(microtime(true) + self::SECONDS, $this->deadline ?? INF);
-        while ($names !== [] && $servers !== [] && microtime(true) < $end) {
-            $round = array_map(static fn (array $list): string => $list[0], $names);
-            $answers = $this->round(array_values(array_unique($round)), $servers, $end);
-            foreach ($round as $host => $name) {
-                array_shift($names[$host]);
-                $found[$host] = $answers[$name];
-                if ($found[$host] !== [] || $names[$host] === []) {
-                    unset($names[$host]);
-                }
+        foreach ($servers === [] ? [] : $names as $i => $name) {
+            $now = microtime(true);
+            $found = yield from $this->query($name, $servers, $now + ($end - $now) / (count($names) - $i));
+            if ($found !== []) {
+                return $found;
             }
         }
 
-        return $found;
+        return [];
     }
 
-    /** @param list<string> $names @param list<string> $servers @return array<string, list<string>> */
-    private function round(array $names, array $servers, float $end): array
+    /** @param list<string> $servers @return \Generator<int, list<resource>, void, list<string>> */
+    private function query(string $name, array $servers, float $end): \Generator
     {
-        $found = array_fill_keys($names, []);
-        $open = []; // name and type that wait for an answer
-        foreach ($names as $name) {
-            $open[$name . ' ' . self::A] = $open[$name . ' ' . self::AAAA] = true;
-        }
-        $sockets = $sent = [];
+        $open = [self::A => true, self::AAAA => true]; // what waits for an answer
+        $found = $sockets = $sent = [];
         for ($try = 0; $try < self::TRIES && $open !== []; ++$try) {
             $now = microtime(true);
             if ($now >= $end) {
@@ -128,38 +150,36 @@ final class Resolver
             }
             stream_set_blocking($socket, false);
             $sockets[] = $socket;
-            foreach (array_keys($open) as $question) {
-                [$name, $type] = explode(' ', $question);
+            $sent[] = [];
+            $last = count($sockets) - 1;
+            foreach (array_keys($open) as $type) {
                 do {
                     $id = random_int(0, 65535);
-                } while (isset($sent[count($sockets) - 1][$id]));
-                $sent[count($sockets) - 1][$id] = $question;
+                } while (isset($sent[$last][$id]));
+                $sent[$last][$id] = $type;
                 // The last try leaves out EDNS, which some old routers do not answer.
-                @fwrite($socket, self::question($id, $name, (int) $type, $try < self::TRIES - 1));
+                @fwrite($socket, self::question($id, $name, $type, $try < self::TRIES - 1));
             }
             $until = $now + ($end - $now) / (self::TRIES - $try);
-            while ($open !== [] && ($left = $until - microtime(true)) > 0) {
-                $read = $sockets;
-                $none = null;
-                if (!@stream_select($read, $none, $none, 0, (int) min(200_000, 1 + 1_000_000 * $left))) {
-                    continue;
-                }
-                foreach ($read as $i => $ready) {
-                    $packet = (string) @stream_socket_recvfrom($ready, 4096);
-                    $answer = $packet === '' ? null : self::answer($packet);
-                    $question = $answer === null ? '' : $answer['name'] . ' ' . $answer['type'];
-                    if ($answer === null || ($sent[$i][$answer['id']] ?? null) !== $question || !isset($open[$question])) {
-                        continue;
-                    }
-                    if (in_array($answer['code'], [0, 3], true)) { // answered, or no such name. Anything else is worth another try.
-                        unset($open[$question]);
-                        $found[$answer['name']] = [...$found[$answer['name']], ...$answer['ips']];
+            while ($open !== [] && microtime(true) < $until) {
+                yield $sockets;
+                foreach ($sockets as $i => $ready) {
+                    // A few at a time, so a flood of forged answers can't hold up the others.
+                    for ($n = 0; $n < 8 && ($packet = (string) @stream_socket_recvfrom($ready, 4096)) !== ''; ++$n) {
+                        $answer = self::answer($packet);
+                        if ($answer === null || $answer['name'] !== $name || ($sent[$i][$answer['id']] ?? null) !== $answer['type'] || !isset($open[$answer['type']])) {
+                            continue;
+                        }
+                        if (in_array($answer['code'], [0, 3], true)) { // answered, or no such name. Anything else is worth another try.
+                            unset($open[$answer['type']]);
+                            $found = [...$found, ...$answer['ips']];
+                        }
                     }
                 }
             }
         }
 
-        return array_map(static fn (array $ips): array => array_values(array_unique($ips)), $found);
+        return array_values(array_unique($found));
     }
 
     private static function question(int $id, string $name, int $type, bool $edns): string

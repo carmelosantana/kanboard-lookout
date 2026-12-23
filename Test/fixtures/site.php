@@ -14,6 +14,7 @@ $answer = static function (string $path) use (&$most, $bomb): string {
     $hop = sscanf($path, '/chain/%d')[0] ?? null;
     [$status, $headers, $body] = match (true) {
         $path === '/moved' => [302, "Location: /ok?token=secret\r\n", ''],
+        $path === '/lost' => [302, "Location: http://dead.example/\r\n", ''],
         $path === '/metadata' => [302, "Location: http://169.254.169.254/latest/\r\n", ''],
         $path === '/big' => [200, '', str_repeat('x', 5_000_000)],
         $path === '/bomb' => [200, "Content-Encoding: gzip\r\n", $bomb],

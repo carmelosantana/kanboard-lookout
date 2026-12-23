@@ -29,7 +29,7 @@ function create_tables(PDO $pdo, string $id, string $end = ''): void
             next_at INTEGER NOT NULL, checked_at INTEGER NULL, good_at INTEGER NULL, good_ms INTEGER NULL,
             ms INTEGER NULL, status INTEGER NULL, error VARCHAR(16) NULL, cert_until INTEGER NULL,
             paused_at INTEGER NULL, paused_by INTEGER NULL, paused_why VARCHAR(16) NULL, muted_until INTEGER NULL, muted_by INTEGER NULL,
-            held_until INTEGER NULL, held_by INTEGER NULL, beat_hash CHAR(64) NULL, beat_at INTEGER NULL" . $owned('project_id', 'projects'),
+            held_until INTEGER NULL, held_by INTEGER NULL, turn_at INTEGER NOT NULL DEFAULT 0, beat_hash CHAR(64) NULL, beat_at INTEGER NULL" . $owned('project_id', 'projects'),
         'lookout_checks' => "id $id, $monitor, at INTEGER NOT NULL, ok INTEGER NOT NULL, held INTEGER NOT NULL DEFAULT 0, ms INTEGER NULL, status INTEGER NULL, error VARCHAR(16) NULL" . $owned('monitor_id', 'lookout_monitors'),
         'lookout_hours' => "$monitor, hour INTEGER NOT NULL, $time, PRIMARY KEY (monitor_id, hour)" . $owned('monitor_id', 'lookout_monitors'),
         'lookout_days' => "$monitor, day INTEGER NOT NULL, $time, PRIMARY KEY (monitor_id, day)" . $owned('monitor_id', 'lookout_monitors'),
@@ -40,7 +40,7 @@ function create_tables(PDO $pdo, string $id, string $end = ''): void
             user_id INTEGER NOT NULL DEFAULT 0, body TEXT NOT NULL" . $owned('project_id', 'projects'),
         // `about` names the news once, as in "down:12:1", so nothing can be sent twice on a channel.
         'lookout_outbox' => "id $id, $project, $monitor, incident_id INTEGER NULL, about VARCHAR(48) NOT NULL, kind VARCHAR(8) NOT NULL, channel VARCHAR(8) NOT NULL,
-            created_at INTEGER NOT NULL, due_at INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0, sent_at INTEGER NULL, outcome VARCHAR(16) NULL, told TEXT NULL,
+            created_at INTEGER NOT NULL, due_at INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0, sent_at INTEGER NULL, outcome VARCHAR(16) NULL, told TEXT NULL, turn_at INTEGER NOT NULL DEFAULT 0,
             UNIQUE (about, channel)" . $owned('project_id', 'projects') . $owned('monitor_id', 'lookout_monitors'),
         'lookout_projects' => ($end === '' ? 'project_id INTEGER NOT NULL PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE' : 'project_id INTEGER NOT NULL PRIMARY KEY')
             . ', settings TEXT NOT NULL' . $owned('project_id', 'projects'),
