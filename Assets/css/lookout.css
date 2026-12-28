@@ -181,3 +181,45 @@
   .lk-compare b { font-size: 14px; }
   .lk-menu form { right: auto; left: 0; }
 }
+
+/* ---------- issues: what visitors read beside what only the team reads ---------- */
+.lk-stack { display: grid; gap: 16px; align-content: start; }
+.lk-hint { margin: 0 0 16px; padding: 12px 16px; border: 1px solid var(--kd-line); border-left: 3px solid var(--success); border-radius: var(--kd-r); background: var(--kd-soft); }
+.lk .kd-ch h3 svg { vertical-align: -3px; }
+.lk .lk-in { background: var(--kd-soft); }
+.lk-in h4 { margin: 18px 0 0; font-size: 13.5px; font-weight: 650; }
+.lk-compose { display: grid; gap: 14px; margin: 14px 0 20px; }
+.lk .lk-compose label:not(.lk-tick) { display: grid; gap: 6px; margin: 0; font-size: 13px; font-weight: 600; }
+.lk .lk-compose :is(input[type=text], textarea) { width: 100%; font-weight: 400; }
+.lk-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+.lk .lk-tick { display: inline-flex; align-items: center; gap: 8px; margin: 0; font-size: 13px; font-weight: 500; }
+.lk-send { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.lk-send button { margin-left: auto; }
+.lk-pick { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 0; padding: 0; border: 0; }
+.lk-pick legend { margin-bottom: 6px; padding: 0; border: 0; font-size: 13px; font-weight: 600; }
+.lk-fix { margin-top: 8px; font-size: 13px; }
+.lk-fix > summary { width: fit-content; color: var(--kd-dim); cursor: pointer; }
+.lk-fix form { display: grid; gap: 8px; margin-top: 8px; }
+.lk-fix form button { justify-self: start; }
+.lk-table { overflow-x: auto; }
+.lk-shown { width: 100%; margin: 0; border-collapse: collapse; }
+.lk-shown :is(th, td) { padding: 10px 12px 10px 0; border: 0; box-shadow: none; border-bottom: 1px solid var(--kd-line); background: none; text-align: left; vertical-align: top; }
+.lk-shown tr:last-child td { border-bottom: 0; }
+.lk-shown th { padding-top: 0; font-size: 12px; font-weight: 600; white-space: nowrap; }
+.lk .lk-shown input:is([type=text], [type=number]) { width: 100%; }
+.lk .lk-shown input[type=number] { width: 68px; }
+.lk .lk-shown input[type=checkbox] { margin-top: 9px; }
+.lk-shown small { display: block; margin-top: 3px; }
+/* Too narrow for columns: each site is a block of its own, and every field says what it is. */
+@container kd (max-width: 720px) {
+  .lk-shown, .lk-shown tbody, .lk-shown td { display: block; }
+  .lk-shown thead { display: none; }
+  .lk-shown tr { display: grid; grid-template-columns: 24px minmax(0, 1fr) minmax(0, 1fr); gap: 10px 12px; padding: 14px 0; border-bottom: 1px solid var(--kd-line); }
+  .lk-shown tr:first-child { padding-top: 0; }
+  .lk-shown tr:last-child { padding-bottom: 0; border-bottom: 0; }
+  .lk .lk-shown td { padding: 0; border: 0; }
+  .lk .lk-shown td:first-child { grid-row: 1 / span 4; padding-top: 16px; }
+  .lk-shown td:is(:nth-child(2), :nth-child(3), :nth-child(4)) { grid-column: 2 / -1; }
+  .lk-shown td[data-label]::before { content: attr(data-label); display: block; margin-bottom: 3px; font-size: 12px; font-weight: 600; }
+  .lk .lk-shown td[data-label] input[type=checkbox] { margin-top: 4px; }
+}

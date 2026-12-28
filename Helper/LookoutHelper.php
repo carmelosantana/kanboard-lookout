@@ -33,6 +33,26 @@ final class LookoutHelper extends Base
         return '<span class="lk-state ' . $status . '">' . $this->icon($status, 13) . $names[$status] . '</span>';
     }
 
+    /** @return array<string, string> in the words of the team */
+    public function stages(string $kind): array
+    {
+        return $kind === 'planned' ? ['announced' => e('Announced'), 'under_way' => e('Under way'), 'over' => e('Over')] : ['looking' => e('Looking for the cause'), 'fixing' => e('Fixing it'), 'watching' => e('Watching it'), 'over' => e('Over')];
+    }
+
+    /** The same for a login. */
+    public function called(string $login): string
+    {
+        $user = $this->userCacheDecorator->getByUsername($login);
+
+        return $this->e(empty($user['name']) ? $login : $user['name']);
+    }
+
+    /** Whether visitors read it, as a word and a colour. */
+    public function shown(bool $shown): string
+    {
+        return '<span class="lk-state ' . ($shown ? 'up' : 'new') . '">' . $this->icon($shown ? 'globe' : 'person', 13) . ($shown ? t('On the page') : t('Only your team')) . '</span>';
+    }
+
     /** @param list<array{at: int, kind: string, ms: ?int, height: int}> $beats */
     public function strip(array $beats): string
     {

@@ -38,7 +38,9 @@ final class PluginTest extends LookoutTestCase
         $kits = $this->container['hook']->getListeners('kit:modules')[0];
 
         $this->assertSame(['dash'], $kits('LookoutController', 'Lookout'));
-        $this->assertSame(['dash', 'settings'], $kits('LookoutManageController', 'Lookout'));
+        foreach (['LookoutManageController', 'LookoutPageController', 'LookoutIssueController'] as $controller) {
+            $this->assertSame(['dash', 'settings'], $kits($controller, 'Lookout'), $controller);
+        }
         $this->assertSame(['settings'], $kits('LookoutAdminController', 'Lookout'));
         $this->assertSame([], $kits('BoardViewController', null));
     }

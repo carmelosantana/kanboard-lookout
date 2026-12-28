@@ -32,6 +32,7 @@ final class Sweep extends Base
 
         // What an earlier run had no time for goes first, because slow sites could use up the time again.
         $length = max(0, $deadline - $now);
+        $this->lookoutIssues->tick($now);
         $this->lookoutAlerts->catchUp($now, $now + intdiv($length, 2));
         $checked = 0;
         if ($settings->stoppedAt('checks') === 0) {
@@ -40,6 +41,7 @@ final class Sweep extends Base
             $this->lookoutSites->sync($now, $this->now() + min(self::FOR_NEW, intdiv(max(0, $end - $this->now()), 3)));
             $checked = $this->check($this->due($now), $end, $trigger === 'cli');
             $this->lookoutBeats->overdue($this->now());
+            $this->lookoutIssues->tick($this->now()); // planned work that ended is over once its sites answered
         }
         $this->lookoutAlerts->run($this->now(), $deadline);
         $this->lookoutHistory->roll($this->now(), $deadline);

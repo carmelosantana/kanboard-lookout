@@ -331,9 +331,11 @@ final class Alerts extends Base
             return true;
         }
         $task = $this->taskCreationModel->create(['project_id' => $rows[0]['project_id'], 'title' => $title, 'description' => $body, 'color_id' => $kind === 'down' ? 'red' : 'yellow']
+            + ($kind === 'down' ? $this->lookoutLane->place((int) $rows[0]['project_id']) : [])
             + ($kind === 'cert' ? ['date_due' => min(array_map(static fn (array $r): int => (int) $r['monitor']['cert_until'], $rows))] : []));
         if ($task > 0 && $kind === 'down') {
             $this->db->table(Incidents::TABLE)->in('id', array_column($rows, 'incident_id'))->update(['task_id' => $task]);
+            $this->lookoutIssues->carded(array_map(intval(...), array_column($rows, 'incident_id')), $task);
         }
 
         return $task > 0;

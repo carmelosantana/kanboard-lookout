@@ -22,6 +22,7 @@ final class Incidents extends Base
                     'ended_at' => null, 'spells' => (int) $last['spells'] + 1, 'taken_by' => null, 'taken_at' => null, 'error' => $error, 'status' => $status,
                 ]);
                 $this->lookoutEvents->add($monitor, 'reopened', self::facts($error, $status), $at, 0, $id);
+                $this->lookoutIssues->follow($monitor, $id, $started, $at);
             }
 
             return $id;
@@ -33,6 +34,7 @@ final class Incidents extends Base
         $id = (int) $this->db->getLastId();
         $this->lookoutEvents->add($monitor, 'failed', self::facts($error, $status), $started, 0, $id);
         $this->lookoutEvents->add($monitor, 'opened', self::facts($error, $status), $at, 0, $id);
+        $this->lookoutIssues->follow($monitor, $id, $started, $at);
 
         return $id;
     }
@@ -43,6 +45,7 @@ final class Incidents extends Base
         if ($open) {
             $this->db->table(self::TABLE)->eq('id', $open['id'])->update(['ended_at' => $at]);
             $this->lookoutEvents->add($monitor, 'ended', '', $at, 0, (int) $open['id']);
+            $this->lookoutIssues->recovered((int) $open['id'], $at);
         }
     }
 
@@ -57,6 +60,7 @@ final class Incidents extends Base
         $taken = $incident['ended_at'] === null && $this->db->execute('UPDATE lookout_incidents SET taken_by = ?, taken_at = ? WHERE id = ? AND taken_by IS NULL', [$user, $at, $incident['id']])->rowCount() === 1;
         if ($taken) {
             $this->lookoutEvents->add(['id' => (int) $incident['monitor_id'], 'project_id' => (int) $incident['project_id']], 'taken', '', $at, $user, (int) $incident['id']);
+            $this->lookoutIssues->takenWith((int) $incident['id'], $user, $at);
         }
 
         return $taken;

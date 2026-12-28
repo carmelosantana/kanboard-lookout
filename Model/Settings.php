@@ -23,9 +23,10 @@ final class Settings extends Base
     /**
      * A project's choices and their defaults. `hook` is a Vault reference, never an address, and `hook_by` who lent it. `silent` is since when
      * most of its sites have been silent at once. `left` holds Footfall sites a
-     * person took off the list, `refused` the ones that could not be added and why, and `retry` when to try those again.
+     * person took off the list, `refused` the ones that could not be added and why, and `retry` when to try those again. `lane` is whether
+     * issues get a card in the Issues lane, `lane_id` which lane that is, and `stages` what moving a card into a column says: column => stage.
      */
-    public const PROJECT = ['footfall' => true, 'task' => true, 'email' => false, 'hook' => '', 'hook_by' => 0, 'stopped' => 0, 'silent' => 0, 'left' => [], 'refused' => [], 'retry' => 0];
+    public const PROJECT = ['footfall' => true, 'task' => true, 'email' => false, 'hook' => '', 'hook_by' => 0, 'stopped' => 0, 'silent' => 0, 'left' => [], 'refused' => [], 'retry' => 0, 'lane' => true, 'lane_id' => 0, 'stages' => []];
 
     /** When the switch was turned off, or 0. Read past Kanboard's cache: a long run must notice. */
     public function stoppedAt(string $switch): int
@@ -168,7 +169,7 @@ final class Settings extends Base
         return (int) $this->configModel->get('lookout_agents_pause', 0) === 1;
     }
 
-    /** @return array{footfall: bool, task: bool, email: bool, hook: string, hook_by: int, stopped: int, silent: int, left: list<int>, refused: array<int, string>, retry: int} */
+    /** @return array{footfall: bool, task: bool, email: bool, hook: string, hook_by: int, stopped: int, silent: int, left: list<int>, refused: array<int, string>, retry: int, lane: bool, lane_id: int, stages: array<int, string>} */
     public function project(int $projectId): array
     {
         $saved = json_decode((string) $this->db->table('lookout_projects')->eq('project_id', $projectId)->findOneColumn('settings'), true);

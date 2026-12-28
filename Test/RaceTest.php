@@ -58,6 +58,12 @@ class RaceTest extends Base
         $this->race('choice');
         $saved = json_decode((string) $this->pdo()->query('SELECT settings FROM lookout_projects WHERE project_id = 1')->fetchColumn(), true);
         $this->assertSame([false, true, false, 7, [7], [7 => 'dns'], 'vault://1/url'], [$saved['task'], $saved['email'], $saved['footfall'], $saved['stopped'], $saved['left'], $saved['refused'], $saved['hook']], 'nobody undoes another\'s choice');
+
+        $this->race('show');
+        $this->assertSame(5, $this->number('SELECT COUNT(*) FROM lookout_shown WHERE page_id = 1'), 'an agent that shows five sites at once shows five');
+        $this->race('column');
+        $saved = json_decode((string) $this->pdo()->query('SELECT settings FROM lookout_projects WHERE project_id = 1')->fetchColumn(), true);
+        $this->assertCount(4, $saved['stages'], 'every column kept what was said about it');
     }
 
     /** @return list<string> what each process printed */

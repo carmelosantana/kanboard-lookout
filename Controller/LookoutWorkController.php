@@ -25,6 +25,22 @@ final class LookoutWorkController extends BaseController
         $this->go('LookoutController', 'incident', $project, ['id' => $id]);
     }
 
+    public function takeIssue(): void
+    {
+        $project = $this->posted();
+        $id = (int) $this->issueOf($project)['id'];
+        $this->attempt(fn () => $this->lookoutIssueActions->take($id), t('Everyone in the project can see that you are on it. Visitors read that somebody is, not who.'));
+        $this->go('LookoutController', 'issue', $project, ['id' => $id]);
+    }
+
+    public function noteIssue(): void
+    {
+        $project = $this->posted();
+        $id = (int) $this->issueOf($project)['id'];
+        $this->attempt(fn () => $this->lookoutIssueActions->note($id, $this->text('text')));
+        $this->go('LookoutController', 'issue', $project, ['id' => $id]);
+    }
+
     public function note(): void
     {
         $project = $this->posted();

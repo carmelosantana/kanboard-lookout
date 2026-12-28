@@ -99,16 +99,18 @@ final class Sites extends Base
         $settings = $this->lookoutSettings->project($projectId);
         $monitors = array_filter($this->lookoutMonitors->forProject($projectId), static fn (array $m): bool => $m['kind'] === 'web');
         $found = [];
+        // Footfall counts the visits of Porch's public pages as sites. Watching our own status page would say nothing.
+        $own = isset($this->container['porchVisits']) ? $this->container['porchVisits']->sites() : [];
         foreach ($this->container['footfallSites']->forProject($projectId) as $site) {
             $domain = strtolower(trim((string) $site['domain']));
-            if ($domain === '' || ($site['kind'] ?? 'web') !== 'web') {
+            if ($domain === '' || ($site['kind'] ?? 'web') !== 'web' || in_array((int) $site['id'], $own, true)) {
                 continue;
             }
             $id = (int) $site['id'];
-            $own = array_find($monitors, static fn (array $m): bool => $m['source'] === 'footfall' && (int) $m['source_id'] === $id);
-            $same = $own ?? array_find($monitors, static fn (array $m): bool => self::bare($m['host']) === self::bare($domain));
+            $mine = array_find($monitors, static fn (array $m): bool => $m['source'] === 'footfall' && (int) $m['source_id'] === $id);
+            $same = $mine ?? array_find($monitors, static fn (array $m): bool => self::bare($m['host']) === self::bare($domain));
             $state = match (true) {
-                $own !== null && self::bare($own['host']) !== self::bare($domain) => 'moved',
+                $mine !== null && self::bare($mine['host']) !== self::bare($domain) => 'moved',
                 $same !== null => 'watched',
                 in_array($id, $settings['left'], true) => 'removed',
                 isset($settings['refused'][$id]) => 'refused',

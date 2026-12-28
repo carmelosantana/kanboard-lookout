@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.1.0
+
+- A public uptime page, with Porch: what works, what is wrong, who is on it and when the next update comes, on your own
+  domain. It shows only the names and sites a manager chose.
+- Issues: Lookout opens one for each outage. Notes stay with the team, updates go to the page once a manager shows them.
+- Outage tasks go to a swimlane named Issues, made with the first card. A manager can turn that off for the project.
+- Planned work, announced ahead. It begins and ends by itself and sets maintenance on its sites.
+- Visitors can report a problem, with Packet. Each report is a card in the Issues lane, and its sender gets a private link.
+- A feed, JSON, a badge, and a copy of the page for a host that stays up when this one doesn't.
+- 18 more JSON-RPC procedures and five more MCP tools.
+- Footfall's own sites for public pages are not offered as something to watch.
+
 ## 1.0.0 — 2026-12-23
 
 - Watches websites every minute and jobs by the address they call. An outage needs two failures 20 seconds apart.

@@ -12,7 +12,9 @@ up through `/etc/resolv.conf`, so it runs on Linux, macOS, BSD and in Docker, bu
 | [Foreman](https://github.com/carmelosantana/kanboard-foreman) 1.2.1 | Yes | Runs the checks every minute |
 | Footfall 1.1.0 | No | Its websites are watched without being typed again |
 | Vault 2.0.0 | No | Keeps the webhook's address and request headers |
-| McpServer 0.7.0 | No | Lets agents add sites and follow incidents |
+| McpServer 0.8.0 | No | Lets agents add sites and follow incidents |
+| Porch 0.1.0 | No | Shows a public page, also on your own domain |
+| Packet 1.5.0 | No | Takes reports from visitors |
 
 ## Install
 
@@ -62,6 +64,44 @@ Each piece of news is sent once on each channel. What a run has no time for goes
 messages an hour in a project, the rest go out together.
 Lookout doesn't post in AgentChat, because AgentChat has no sender for another plugin yet.
 
+### Issues
+
+An outage is what the checks saw. An **issue** is what your team does about it. Lookout opens one for each outage and
+puts its task in a swimlane named **Issues** on the board. The lane is made with its first card. Sites that fail within
+five minutes of each other are one issue, until somebody writes about it.
+
+An issue has two sides:
+
+| Only your team | On the public page |
+| --- | --- |
+| Notes, who is on it, the task, what the checks saw, visitors' reports | Title, where it stands, updates, when the next one comes |
+
+You can open an issue yourself for trouble the checks don't see, and announce planned work. Planned work begins and ends
+by itself and sets maintenance on its sites. An issue somebody wrote about stays open when the checks pass again, until a
+person writes the last update.
+
+Under **Issues → Set up the board** a manager can turn the lane off, or let a column say where an issue stands. A card moved there
+changes the issue. It never publishes a word.
+
+### A public page
+
+With Porch installed: project menu → **Public pages** → *Make a draft*. Then choose what is on it. Each site and job gets
+a public name, a group and a line about what it is for. Visitors never see the address that is checked, an error, a task,
+a note or a name of your team. An outage nobody wrote about is shown as the bare fact it is.
+
+- **The promise.** With each update you can say when the next one comes. The page counts down to it, and says so when it
+  is late. The history keeps count of how many came in time.
+- **Reports.** With Packet installed, visitors can report a problem. Each report is a card in the Issues lane, which every
+  member of the project can read, and never changes what the page says. The sender gets a private link that shows what
+  came of it. If the report came before the checks were sure, the page thanks them for it. A page takes 30 reports an hour.
+- **Following.** `/feed.atom` is a feed, `/status.json` is for programs, `/badge` is a small picture for your own site.
+- **Unknown is unknown.** When Lookout's own checks stop, the page says that it can't tell. It never stays green.
+- **When this server is down**, so is the page. `/copy` is the whole page in one file, without scripts, for a host that
+  stays up. [docs/copy-worker.js](docs/copy-worker.js) is an example for Cloudflare.
+
+The page needs no script and sets no cookie. Domain, colour, visits and publishing are Porch's part. Visits are counted by
+Footfall where it is installed.
+
 ## Who may do what
 
 | | Viewer | Member | Manager | Agent |
@@ -73,6 +113,9 @@ Lookout doesn't post in AgentChat, because AgentChat has no sender for another p
 | Pause and remove | | | Yes | If the administrator allows it |
 | Mute | | | Yes | Never |
 | Alerts, headers, job addresses | | | Yes, in the page | Never |
+| Take an issue, add a note | | Yes | Yes | Yes |
+| Write a draft | | | Yes | Yes |
+| Write on the public page, choose what is on it | | | Yes | Unless the administrator limits agents to drafts |
 
 An agent also needs the project role of the row, like anyone else.
 
@@ -95,9 +138,15 @@ The JSON-RPC procedures follow the same rules as the pages: `getLookoutMonitors`
 `muteLookoutMonitors`, `setLookoutMaintenance`, `removeLookoutMonitors`, `acknowledgeLookoutIncident` and
 `addLookoutIncidentNote`.
 
+For issues and the public page: `getLookoutIssues`, `getLookoutIssue`, `createLookoutIssue`, `updateLookoutIssue`,
+`addLookoutIssueUpdate`, `correctLookoutIssueUpdate`, `addLookoutIssueNote`, `acknowledgeLookoutIssue`,
+`showLookoutIssue`, `hideLookoutIssue`, `removeLookoutIssue`, `getLookoutBoard`, `updateLookoutBoard`, `getLookoutPage`,
+`updateLookoutPage`, `getLookoutReports`, `linkLookoutReport` and `answerLookoutReport`. Making, publishing and removing a
+page and its domains are Porch's procedures.
+
 ## MCP tools
 
-With McpServer 0.7.0 or later:
+With McpServer 0.8.0 or later. Older versions hide these tools.
 
 | Tool | Actions |
 | --- | --- |
@@ -106,6 +155,14 @@ With McpServer 0.7.0 or later:
 | `lookout_incidents` | `acknowledge`, `note`, `maintenance` |
 | `lookout_pause` | `pause`, `resume`, only when the administrator allows it |
 | `lookout_removal` | `remove`, only when the administrator allows it |
+| `lookout_issue_read` | `issues`, `issue`, `reports`, `page`, `board` |
+| `lookout_issues` | `draft`, `edit`, `note`, `acknowledge` |
+| `lookout_publish` | `update`, `correct`, `show`, `hide` |
+| `lookout_page` | `show`, `hide`, `reports`, `lane`, `column`, `link`, `answer` |
+| `lookout_issue_removal` | `remove` |
+
+- What `lookout_publish` does is public at once, so it wants the issue's id a second time. A new issue is always a draft.
+  An administrator can keep agents from publishing under **Settings → Public pages**.
 
 - `changes` returns a cursor. Keep it and ask again after `retry_after` seconds.
 - Nothing from a watched page is stored or returned, so a page can't talk to your agent through Lookout. Names and
@@ -129,6 +186,8 @@ Kanboard if you need to know that too.
 testing/run-plugin-tests.sh Lookout            # in the suite's harness; run-realdb-tests.sh for MariaDB and PostgreSQL
 Test/e2e/up.sh                                 # a throwaway Kanboard on port 18122, with made-up sites
 PLAYWRIGHT=<path to playwright> node Test/e2e/lookout-e2e.mjs
+PLAYWRIGHT=<path to playwright> node Test/e2e/public-e2e.mjs   # on a stack of its own: up.sh first
+node Test/e2e/mcp-e2e.mjs                      # an agent makes and removes a page, after either of them
 Test/e2e/up.sh down
 ```
 

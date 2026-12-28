@@ -3,7 +3,6 @@
 namespace Kanboard\Plugin\Lookout\Controller;
 
 use InvalidArgumentException;
-use JsonRPC\Exception\AccessDeniedException;
 use Kanboard\Controller\BaseController;
 use Kanboard\Core\Controller\AccessForbiddenException;
 use Kanboard\Plugin\Lookout\Model\Monitors;
@@ -266,15 +265,6 @@ final class LookoutManageController extends BaseController
     private function receipt(int $project, array $receipt): string
     {
         return $this->template->render('Lookout:partial/receipt', $receipt + ['pid' => $project, 'done' => false, 'now' => $this->now()]);
-    }
-
-    private function needs(string $action, int $project): void
-    {
-        try {
-            $this->lookoutAccess->need($action, $project);
-        } catch (AccessDeniedException) {
-            throw new AccessForbiddenException();
-        }
     }
 
     private function beatAddress(string $token): string

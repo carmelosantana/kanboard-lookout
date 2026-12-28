@@ -49,9 +49,9 @@ class ApiTest extends LookoutTestCase
     public function testTheApplicationTokenIsRefusedByEveryProcedure(): void
     {
         $this->container['api'] = new Server('', ['PHP_AUTH_USER' => 'jsonrpc']);
-        $arguments = ['project_id' => $this->project, 'monitor_id' => $this->id, 'monitor_ids' => [$this->id], 'incident_id' => 1, 'addresses' => ['a.example'], 'name' => 'x', 'minutes' => 5, 'text' => 'x'];
+        $arguments = ['project_id' => $this->project, 'monitor_id' => $this->id, 'monitor_ids' => [$this->id], 'incident_id' => 1, 'addresses' => ['a.example'], 'name' => 'x', 'minutes' => 5, 'text' => 'x', 'issue_id' => 1, 'title' => 'x', 'update_id' => 1, 'lane' => true, 'page_id' => 1, 'report_id' => 1, 'reports' => true];
         $procedures = (new Procedures($this->container))->all();
-        $this->assertCount(16, $procedures);
+        $this->assertCount(34, $procedures);
         foreach ($procedures as $name => $procedure) {
             $wanted = array_map(static fn (\ReflectionParameter $p): mixed => $arguments[$p->getName()] ?? $p->getDefaultValue(), (new \ReflectionFunction($procedure))->getParameters());
             try {
@@ -97,5 +97,28 @@ class ApiTest extends LookoutTestCase
 
         $this->container['lookoutSettings']->stop('writes', true, $this->now);
         $this->assertSame(['lookout_read'], $offered());
+        $this->assertTrue($plugin->isMcpToolEnabled('lookout_issue_read'));
+        $this->assertFalse($plugin->isMcpToolEnabled('lookout_issues'));
+    }
+
+    public function testIssuesWorkTheSameThroughTheApiAndMcp(): void
+    {
+        $made = $this->call('createLookoutIssue', ['project_id' => $this->project, 'kind' => 'outage', 'title' => 'Emails arrive late', 'text' => 'We are looking.', 'next_minutes' => 30, 'show' => true]);
+        $this->assertSame([true, 'We are looking.'], [$made['shown'], $made['updates'][0]['text']]);
+        $this->call('addLookoutIssueNote', ['issue_id' => $made['id'], 'text' => 'The queue is full.']);
+        $this->call('updateLookoutBoard', ['project_id' => $this->project, 'stages' => [(string) $this->call('getLookoutBoard', ['project_id' => $this->project])['columns'][0]['column_id'] => 'fixing']]);
+
+        $tools = (new Plugin($this->container))->getMcpHandlers();
+        $issue = $tools['getIssue'](['issue_id' => $made['id']]);
+        $this->assertSame(['The queue is full.', 'fixing'], [$issue['notes'][0]['text'], $tools['getBoard'](['project_id' => $this->project])['columns'][0]['stage']]);
+        $second = $tools['getBoard'](['project_id' => $this->project])['columns'][1]['column_id'];
+        $this->assertSame(['fixing', 'watching'], array_slice(array_column($tools['setColumn'](['project_id' => $this->project, 'column_id' => $second, 'card_stage' => 'watching'])['columns'], 'stage'), 0, 2));
+        $this->assertSame(['fixing', null], array_slice(array_column($tools['setColumn'](['project_id' => $this->project, 'column_id' => $second, 'card_stage' => 'nothing'])['columns'], 'stage'), 0, 2));
+        $this->assertFalse($tools['setLane'](['project_id' => $this->project, 'lane' => false])['lane']);
+        $draft = $tools['draftIssue'](['project_id' => $this->project, 'kind' => 'planned', 'title' => 'Moving', 'starts_at' => gmdate('Y-m-d\TH:i:s\Z', $this->now + 3600), 'ends_at' => gmdate('Y-m-d\TH:i:s\Z', $this->now + 7200)]);
+        $this->assertSame([false, 'announced'], [$draft['shown'], $draft['stage']]);
+        $this->assertSame('over', $tools['writeUpdate'](['issue_id' => $made['id'], 'text' => 'Fixed.', 'stage' => 'over'])['stage']);
+        $this->assertSame([$draft['id'], $made['id']], array_column($tools['listIssues'](['project_id' => $this->project])['issues'], 'id'));
+        $this->assertSame(['removed' => $made['id']], $this->call('removeLookoutIssue', ['issue_id' => $made['id']]));
     }
 }

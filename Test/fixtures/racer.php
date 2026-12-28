@@ -54,6 +54,11 @@ $container['lookoutAccess'] = static fn (Container $c): object => new class ($c)
         return $this->c['lookoutMonitors']->find($id);
     }
 
+    public function need(string $action, int $project): int
+    {
+        return $project;
+    }
+
     public function userId(): int
     {
         return 1;
@@ -87,5 +92,12 @@ echo json_encode(match ($task['call']) {
     'test' => $container['lookoutAlerts']->test(1, 'hook', 1, $now),
     'note' => $container['lookoutIncidents']->note($container['lookoutIncidents']->find(1), "Note $n", 1, $now),
     'first' => [$container['lookoutActions']->first([1]), $asked][1],
+    'show' => $container['lookoutShown']->change(['id' => 1, 'project_id' => 1], static function (array $now) use ($container, $n): array {
+        $kept = array_map(static fn (array $s): array => array_intersect_key($s, ['monitor_id' => 1, 'name' => 1, 'team' => 1, 'about' => 1, 'speed' => 1]), $now);
+        $id = (int) array_column($container['lookoutMonitors']->forProject(1), 'id')[$n % 5];
+
+        return array_values([$id => ['monitor_id' => $id, 'name' => "S$n", 'team' => '', 'about' => '', 'speed' => 1]] + array_column($kept, null, 'monitor_id'));
+    }),
+    'column' => $container['lookoutIssueActions']->setColumn(1, 1 + $n % 4, 'fixing'),
     'choice' => $container['lookoutSettings']->saveProject(1, [['task', 'email', 'footfall', 'stopped', 'left', 'refused'][$n % 6] => [false, true, false, 7, [7], [7 => 'dns']][$n % 6]]),
 });

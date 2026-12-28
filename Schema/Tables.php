@@ -73,3 +73,47 @@ function indexes(): array
         'lookout_outbox_project' => ['lookout_outbox', 'project_id, channel, sent_at'],
     ];
 }
+
+/** What visitors see and what they tell us. New in 1.1.0. */
+function create_page_tables(PDO $pdo, string $id, string $end = ''): void
+{
+    $mysql = $end !== '';
+    $key = static fn (string $column, string $table): string => "$column INTEGER NOT NULL" . ($mysql ? '' : " REFERENCES $table(id) ON DELETE CASCADE");
+    $owned = static fn (string $column, string $table): string => $mysql ? ", FOREIGN KEY ($column) REFERENCES $table(id) ON DELETE CASCADE" : '';
+    $project = $key('project_id', 'projects');
+    $monitor = $key('monitor_id', 'lookout_monitors');
+    $issue = $key('issue_id', 'lookout_issues');
+    $tables = [
+        // `page_id` is Porch's. It tells us when a page is gone.
+        'lookout_pages' => 'page_id INTEGER NOT NULL PRIMARY KEY, ' . $project . ', settings TEXT NOT NULL' . $owned('project_id', 'projects'),
+        'lookout_shown' => "page_id INTEGER NOT NULL, $monitor, public_key CHAR(8) NOT NULL, team VARCHAR(60) NOT NULL DEFAULT '', name VARCHAR(80) NOT NULL, about VARCHAR(160) NOT NULL DEFAULT '',
+            speed INTEGER NOT NULL DEFAULT 1, position INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (page_id, monitor_id)" . $owned('monitor_id', 'lookout_monitors'),
+        // `shown` is whether visitors may read it. `task_id` and `taken_by` are ours alone.
+        'lookout_issues' => "id $id, $project, public_key CHAR(8) NOT NULL UNIQUE, kind VARCHAR(8) NOT NULL, title VARCHAR(120) NOT NULL DEFAULT '', stage VARCHAR(10) NOT NULL, shown INTEGER NOT NULL DEFAULT 0,
+            started_at INTEGER NOT NULL, ended_at INTEGER NULL, promise_at INTEGER NULL, kept INTEGER NOT NULL DEFAULT 0, late INTEGER NOT NULL DEFAULT 0, taken_by INTEGER NULL, taken_at INTEGER NULL,
+            task_id INTEGER NULL, created_by INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL" . $owned('project_id', 'projects'),
+        'lookout_issue_monitors' => "$issue, $monitor, PRIMARY KEY (issue_id, monitor_id)" . $owned('issue_id', 'lookout_issues') . $owned('monitor_id', 'lookout_monitors'),
+        'lookout_issue_incidents' => $key('incident_id', 'lookout_incidents') . ", $issue, PRIMARY KEY (incident_id)" . $owned('incident_id', 'lookout_incidents') . $owned('issue_id', 'lookout_issues'),
+        // `team` 1 is a note only the project reads. It is never on a page.
+        'lookout_updates' => "id $id, $issue, at INTEGER NOT NULL, stage VARCHAR(10) NOT NULL, team INTEGER NOT NULL DEFAULT 0, user_id INTEGER NOT NULL DEFAULT 0, edited_at INTEGER NULL, body TEXT NOT NULL" . $owned('issue_id', 'lookout_issues'),
+        // What a visitor wrote is only in the task. Their private link is kept as a hash.
+        'lookout_reports' => "id $id, $project, page_id INTEGER NOT NULL, monitor_id INTEGER NULL, about VARCHAR(80) NOT NULL DEFAULT '', secret_hash CHAR(64) NOT NULL UNIQUE, at INTEGER NOT NULL, state VARCHAR(8) NOT NULL,
+            issue_id INTEGER NULL, task_id INTEGER NULL, reply TEXT NULL, replied_at INTEGER NULL" . $owned('project_id', 'projects'),
+    ];
+    foreach ($tables as $name => $columns) {
+        $pdo->exec("CREATE TABLE IF NOT EXISTS $name ($columns)$end");
+    }
+}
+
+/** @return array<string, array{string, string}> */
+function page_indexes(): array
+{
+    return [
+        'lookout_issues_project' => ['lookout_issues', 'project_id, stage'],
+        'lookout_issues_task' => ['lookout_issues', 'task_id'],
+        'lookout_updates_issue' => ['lookout_updates', 'issue_id, at'],
+        'lookout_reports_project' => ['lookout_reports', 'project_id, id'],
+        'lookout_reports_issue' => ['lookout_reports', 'issue_id'],
+        'lookout_reports_page' => ['lookout_reports', 'page_id, at'],
+    ];
+}

@@ -13,6 +13,9 @@ services:
       - ${FOREMAN:?}:/var/www/app/plugins/Foreman:ro
       - ${FOOTFALL:?}:/var/www/app/plugins/Footfall:ro
       - ${LOOKOUT:?}:/var/www/app/plugins/Lookout:ro
+      - ${PORCH:?}:/var/www/app/plugins/Porch:ro
+      - ${PACKET:?}:/var/www/app/plugins/Packet:ro
+      - ${MCPSERVER:?}:/var/www/app/plugins/McpServer:ro
       - data:/var/www/app/data
     networks: { net: {} }
   sites:

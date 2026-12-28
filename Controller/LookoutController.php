@@ -66,6 +66,36 @@ final class LookoutController extends BaseController
         ], 'incidents');
     }
 
+    /** Outages and planned work in people's words, and the pages visitors read them on. */
+    public function issues(): void
+    {
+        $project = (int) $this->getProject()['id'];
+        $issues = $this->lookoutIssueActions->issues($project)['issues'];
+        $this->show('issues', t('Issues'), [
+            'running' => array_filter($issues, static fn (array $i): bool => !in_array($i['stage'], ['over', 'announced'], true)), 'ahead' => array_reverse(array_filter($issues, static fn (array $i): bool => $i['stage'] === 'announced')),
+            'past' => array_filter($issues, static fn (array $i): bool => $i['stage'] === 'over'), 'pages' => array_map(fn (array $p): array => $p + ['address' => $this->container['porchPages']->address($p)], $this->lookoutShown->pages($project)), 'porch' => isset($this->container['porchPages']),
+            'waiting' => count(array_filter($this->lookoutPageActions->reports($project)['reports'], static fn (array $r): bool => $r['state'] === 'received')), 'reported' => $this->db->table('lookout_reports')->eq('project_id', $project)->exists(),
+        ], 'issues');
+    }
+
+    public function issue(): void
+    {
+        $project = (int) $this->getProject()['id'];
+        $row = $this->issueOf($project);
+        $issue = $this->lookoutIssueActions->issue((int) $row['id']);
+        $this->show('issue', $issue['title'], [
+            'i' => $issue, 'row' => $row, 'monitors' => $this->lookoutMonitors->forProject($project), 'incidents' => $this->lookoutIssues->incidents((int) $row['id']), 'names' => array_column($this->lookoutMonitors->forProject($project), 'name', 'id'),
+            'pages' => $this->lookoutShown->pages($project), 'mayWrite' => $this->lookoutAccess->may($issue['shown'] ? 'show' : 'draft', $project), 'mayShow' => $this->lookoutAccess->may('show', $project),
+        ], 'issues');
+    }
+
+    /** What visitors reported: which service, when, and what became of it. Their words are on the board. */
+    public function reports(): void
+    {
+        $project = (int) $this->getProject()['id'];
+        $this->show('reports', t('Reports from visitors'), ['reports' => $this->lookoutPageActions->reports($project)['reports'], 'openIssues' => array_filter($this->lookoutIssueActions->issues($project, true)['issues'], static fn (array $i): bool => $i['kind'] === 'outage')], 'issues');
+    }
+
     /** The sites Footfall knows and what became of each. */
     public function found(): void
     {

@@ -5,6 +5,7 @@
 <nav class="kd-chapters" aria-label="Lookout">
     <a href="<?= $this->lookout->to('Controller', 'overview', $pid) ?>"<?= $tab === 'overview' ? ' aria-current="page"' : '' ?>><?= t('Overview') ?></a>
     <a href="<?= $this->lookout->to('Controller', 'incidents', $pid) ?>"<?= $tab === 'incidents' ? ' aria-current="page"' : '' ?>><?= t('Incidents') ?><?php if ($open > 0): ?> <span class="kd-d bad"><?= $open ?></span><?php endif ?></a>
+    <a href="<?= $this->lookout->to('Controller', 'issues', $pid) ?>"<?= $tab === 'issues' ? ' aria-current="page"' : '' ?>><?= t('Issues') ?><?php if ($issues > 0): ?> <span class="kd-d bad"><?= $issues ?></span><?php endif ?></a>
     <?php if ($hasFootfall): ?>
         <a href="<?= $this->lookout->to('Controller', 'found', $pid) ?>"<?= $tab === 'found' ? ' aria-current="page"' : '' ?>><?= t('Found in Footfall') ?></a>
     <?php endif ?>

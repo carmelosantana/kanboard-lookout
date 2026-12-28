@@ -15,7 +15,7 @@ final class Access extends Base
     /** An agent's maintenance window ends within the hour. */
     public const AGENT_HOLD = 60;
 
-    /** action => the controller whose access map entry decides it, and what an agent gets: yes, asked or never */
+    /** action => the controller whose access map entry decides it, and what an agent gets: yes, asked, public or never */
     private const RULES = [
         'read' => ['LookoutController', 'yes'],
         'take' => ['LookoutWorkController', 'yes'],
@@ -26,6 +26,9 @@ final class Access extends Base
         'maintenance' => ['LookoutManageController', 'yes'],
         'pause' => ['LookoutManageController', 'asked'],
         'remove' => ['LookoutManageController', 'asked'],
+        'draft' => ['LookoutIssueController', 'yes'], // nobody outside sees it yet
+        'show' => ['LookoutIssueController', 'public'],
+        'board' => ['LookoutIssueController', 'yes'],
         'mute' => ['LookoutManageController', 'never'],
         'request' => ['LookoutManageController', 'never'], // headers and how the page is asked for
         'alerts' => ['LookoutManageController', 'never'],
@@ -71,7 +74,13 @@ final class Access extends Base
             && ($action === 'read' || $this->isPage() || $this->lookoutSettings->stoppedAt('writes') === 0)
             && $this->projectPermissionModel->isUserAllowed($id, $this->userId())
             && $this->helper->user->hasProjectAccess($controller, 'index', $id)
-            && ($agent === 'yes' || !$this->isAgent() || ($agent === 'asked' && $this->lookoutSettings->agentsMayPause()));
+            && ($agent === 'yes' || !$this->isAgent() || ($agent === 'asked' && $this->lookoutSettings->agentsMayPause()) || ($agent === 'public' && $this->agentsMayPublish()));
+    }
+
+    /** One switch for all public pages, in Porch's settings. Without Porch there is no page. */
+    private function agentsMayPublish(): bool
+    {
+        return !isset($this->container['porchSettings']) || $this->container['porchSettings']->agents() === 'all';
     }
 
     /** @return int the project's id */
@@ -100,6 +109,35 @@ final class Access extends Base
         $this->need($action, $incident['project_id'] ?? 0);
 
         return $incident;
+    }
+
+    /** Changing what visitors already see is showing something. */
+    public function issue(string $action, mixed $id): array
+    {
+        $id = $this->positive($id);
+        $issue = $id === 0 ? null : $this->lookoutIssues->find($id);
+        $this->need($action === 'draft' && (int) ($issue['shown'] ?? 0) === 1 ? 'show' : $action, $issue['project_id'] ?? 0);
+
+        return $issue;
+    }
+
+    /** A page of ours. Changing one that is published is showing something. */
+    public function page(string $action, mixed $id): array
+    {
+        $id = $this->positive($id);
+        $page = $id === 0 ? null : $this->lookoutShown->find($id);
+        $this->need($action === 'draft' && ($page['published_at'] ?? null) !== null ? 'show' : $action, $page['project_id'] ?? 0);
+
+        return $page;
+    }
+
+    public function report(string $action, mixed $id): array
+    {
+        $id = $this->positive($id);
+        $report = $id === 0 ? null : $this->lookoutReports->find($id);
+        $this->need($action, $report['project_id'] ?? 0);
+
+        return $report;
     }
 
     private function positive(mixed $id): int

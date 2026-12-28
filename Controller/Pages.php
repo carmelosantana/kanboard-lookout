@@ -20,6 +20,7 @@ trait Pages
             'engine' => $this->lookoutOverview->engine($now), 'stopped' => $this->lookoutOverview->stopped($id),
             'quiet' => $this->lookoutSettings->stoppedAt('alerts'), 'ours' => $this->lookoutSettings->silentSince($id),
             'open' => $this->db->table('lookout_incidents')->eq('project_id', $id)->isNull('ended_at')->count(),
+            'issues' => $this->db->table('lookout_issues')->eq('project_id', $id)->neq('stage', 'over')->neq('stage', 'announced')->count(),
             'hasFootfall' => isset($this->container['footfallSites']),
             'manage' => $this->lookoutAccess->may('create', $id), 'work' => $this->lookoutAccess->may('take', $id),
         ];
@@ -58,6 +59,21 @@ trait Pages
         return true;
     }
 
+    private function needs(string $action, int $project): void
+    {
+        $this->guard(fn () => $this->lookoutAccess->need($action, $project));
+    }
+
+    /** Runs it. A missing right is the usual error page, whatever else is wrong is the caller's to show. */
+    private function guard(Closure $do): void
+    {
+        try {
+            $do();
+        } catch (AccessDeniedException) {
+            throw new AccessForbiddenException();
+        }
+    }
+
     private function go(string $controller, string $action, int $project, array $params = []): void
     {
         $this->response->redirect($this->helper->url->to($controller, $action, ['plugin' => 'Lookout', 'project_id' => $project] + $params));
@@ -82,6 +98,16 @@ trait Pages
         }
 
         return $incident;
+    }
+
+    private function issueOf(int $project): array
+    {
+        $issue = $this->lookoutIssues->find($this->number('id'));
+        if ($issue === null || (int) $issue['project_id'] !== $project) {
+            throw new AccessForbiddenException();
+        }
+
+        return $issue;
     }
 
     /** The ids of a form, all of this project. @return list<int> */

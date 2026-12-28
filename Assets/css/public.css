@@ -1,0 +1,105 @@
+/* The uptime page. Porch's public.css comes first and holds the colours and the type. */
+.up-tag { display: inline-flex; align-items: center; gap: 8px; color: var(--tone); font-weight: 650 }
+.up-tag svg { width: 20px; height: 20px; padding: 1px; border-radius: 50%; background: var(--tone); color: var(--paper); stroke-width: 2.6 }
+.up-tag.planned svg { padding: 0; border-radius: 0; background: none; color: var(--tone); stroke-width: 2 }
+.ok { --tone: var(--link) } .down { --tone: var(--bad) } .planned { --tone: var(--plan) } .unknown { --tone: var(--muted) }
+
+.up-hero { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 28px 64px; align-items: center; padding: 48px 0 }
+.up-hero > div:only-child { grid-column: 1 / -1 }
+.up-hero h1 { margin: 16px 0 }
+.up-hero h1 + .up-lead { max-width: 58ch; font-size: 1.1rem }
+.up-lead p + p { margin-top: 8px }
+.up-top { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center }
+.up-top > span:not(.up-tag) { color: var(--muted) }
+.up-intro { padding-top: 24px; color: var(--muted) }
+.up-lost { margin-top: 20px; padding: 12px 16px; border-radius: 8px; background: var(--wash); font-weight: 600 }
+
+.up-due, .up-before { padding: 22px 28px; border-radius: 12px; background: var(--wash); max-width: 340px }
+.up-before { background: none; border: 1px solid var(--line); color: var(--muted); font-size: .95rem }
+.up-before p + p { margin-top: 6px }
+.up-due p:first-child { font-weight: 650 }
+.up-clock { color: var(--ink); font-family: var(--serif); font-size: 3.2rem; line-height: 1.15; letter-spacing: -.02em }
+.up-clock [data-zone] { font: 1rem system-ui, sans-serif; letter-spacing: 0; color: var(--muted) }
+.up-before .up-clock { font-size: 1.9rem }
+.up-due.late { background: color-mix(in srgb, var(--bad) 11%, var(--paper)) }
+.up-due.late [data-left] { color: var(--bad); font-weight: 700 }
+.up-sorry { margin-top: 8px; font-size: .95rem }
+.up-due.none { color: var(--muted) }
+.up-due.none p { font-weight: 400 }
+
+.up-news { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 400px), 1fr)); gap: 40px 64px; padding: 36px 0; border-top: 1px solid var(--line) }
+.up-news section > * + * { margin-top: 12px }
+.up-line { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 16px }
+.up-more, .up-back { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; text-decoration: none }
+:is(.up-more, .up-back):hover { text-decoration: underline }
+.up-when { color: var(--muted) }
+.up-credit { display: flex; gap: 10px }
+.up-credit svg { margin-top: 2px; color: var(--muted) }
+.up-news .up-due { padding: 14px 20px }
+.up-news .up-clock { font-size: 1.7rem }
+
+.up-updates { padding: 0; list-style: none }
+.up-updates li { display: grid; grid-template-columns: 6.4em 1fr }
+.up-updates time { color: var(--muted); font-size: .95rem; padding: 1px 12px 0 0 }
+.up-updates div { position: relative; padding: 0 0 22px 22px; border-left: 1px solid var(--line) }
+.up-updates li:last-child div { border-color: transparent; padding-bottom: 0 }
+.up-updates div::before { content: ''; position: absolute; top: .5em; left: -5px; width: 9px; height: 9px; border-radius: 50%; background: var(--muted); box-shadow: 0 0 0 4px var(--paper) }
+
+.up-services { padding: 36px 0 48px; border-top: 1px solid var(--line) }
+.up-services > p, .up-services > .up-line p, .up-service > p { color: var(--muted); font-size: .95rem }
+.up-services > p { margin-top: 10px }
+.up-legend { display: flex; flex-wrap: wrap; gap: 4px 20px; align-items: center; padding: 0; margin-top: 12px; list-style: none; color: var(--muted); font-size: .95rem }
+.up-legend li { display: flex; align-items: center; gap: 8px; min-height: 30px }
+.up-legend i { width: 8px }
+.up-group { margin-top: 36px; font-size: .85rem; letter-spacing: .09em; text-transform: uppercase; color: var(--muted) }
+.up-service { margin-top: 22px }
+.up-service .up-line { justify-content: start; align-items: center; gap: 2px 14px }
+.up-service .up-tag { font-size: .95rem; gap: 6px }
+.up-service .up-tag svg { width: 17px; height: 17px }
+.up-numbers { margin-left: auto; color: var(--muted); font-size: .95rem }
+.up-numbers b { color: var(--ink) }
+.up-chart { position: relative; margin-top: 8px }
+.up-bars { display: flex; align-items: center; gap: 2px; height: 30px }
+/* Height, pattern and outline as well as colour, so the days differ without it. */
+.up-bars i { flex: 1 }
+:is(.up-bars, .up-legend) i { height: 19px; border-radius: 2px; background: light-dark(#6a9a86, #74a88e); forced-color-adjust: none }
+:is(.up-bars, .up-legend) i.down { height: 30px; background: var(--bad) }
+:is(.up-bars, .up-legend) i.planned { height: 25px; background: var(--plan) }
+:is(.up-bars, .up-legend) i:is(.unknown, .mixed) { height: 25px; background: repeating-linear-gradient(135deg, var(--muted) 0 2px, var(--paper) 2px 5px) }
+:is(.up-bars, .up-legend) i.mixed { height: 30px; border-bottom: 12px solid var(--bad) }
+:is(.up-bars, .up-legend) i.empty { height: 7px; border: 1px solid var(--muted); background: none }
+.up-bars .now { outline: 2px solid var(--ink); outline-offset: 1px }
+.up-chart input { position: absolute; inset: -7px 0; width: 100%; height: 44px; margin: 0; opacity: 0; cursor: crosshair }
+.up-chart:has(input:focus-visible) { outline: 3px solid var(--plan); outline-offset: 4px; border-radius: 4px }
+.up-chart output { position: absolute; bottom: calc(100% + 6px); left: 0; max-width: 100%; padding: 5px 12px; border-radius: 6px; background: var(--ink); color: var(--paper); font-size: .92rem; pointer-events: none }
+
+.up-row { padding-top: 20px; border-top: 1px solid var(--line) }
+.pp-text .up-row h2 { margin: 0 }
+.up-row > * + * { margin-top: 6px }
+.up-row p { color: var(--muted) }
+.up-known, .up-reply { padding: 16px 20px; border-radius: 10px; background: var(--wash) }
+.up-address { display: flex; flex-wrap: wrap; gap: 10px; align-items: center }
+.up-address code { flex: 1 1 260px; padding: 11px 14px; border-radius: 8px; background: var(--wash); color: var(--ink); user-select: all }
+
+@media (max-width: 800px) {
+  .up-hero { grid-template-columns: minmax(0, 1fr); gap: 20px; padding: 24px 0 30px }
+  .up-hero h1 { margin: 12px 0 }
+  .up-hero h1 + .up-lead { font-size: 1.05rem }
+  .up-due, .up-before { max-width: none; padding: 14px 18px }
+  .up-due:not(.none) { display: grid; grid-template-columns: auto 1fr; column-gap: 14px; align-items: baseline }
+  .up-due p:first-child, .up-sorry { grid-column: 1 / -1 }
+  .up-clock { font-size: 2.1rem }
+  .up-news, .up-services { padding: 28px 0 }
+}
+@media (max-width: 560px) {
+  .up-bars { gap: 1px }
+  .up-service .up-line { justify-content: space-between }
+  .up-numbers { width: 100% }
+  .up-updates li { grid-template-columns: 1fr }
+  .up-updates div { border: 0; padding: 0 0 18px }
+  .up-updates div::before { display: none }
+}
+@media print {
+  .up-hero { padding: 12px 0 }
+  .up-service, .up-updates li, .up-row { break-inside: avoid }
+}

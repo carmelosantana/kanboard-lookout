@@ -1,11 +1,11 @@
 #!/bin/bash
 # Starts the throwaway stack and seeds it, or takes it away: up.sh [down]
-# HARNESS is the suite's checkout. HARBOR, FOREMAN and FOOTFALL default to the plugins in it.
+# HARNESS is the suite's checkout. HARBOR, FOREMAN, FOOTFALL, PORCH, PACKET and MCPSERVER default to the plugins in it.
 set -euo pipefail
 cd "$(dirname "$0")"
 export LOOKOUT="$(cd ../.. && pwd)"
 export HARNESS="${HARNESS:-$(dirname "$LOOKOUT")}"
-export HARBOR="${HARBOR:-$HARNESS/Harbor}" FOREMAN="${FOREMAN:-$HARNESS/Foreman}" FOOTFALL="${FOOTFALL:-$HARNESS/Footfall}"
+export HARBOR="${HARBOR:-$HARNESS/Harbor}" FOREMAN="${FOREMAN:-$HARNESS/Foreman}" FOOTFALL="${FOOTFALL:-$HARNESS/Footfall}" PORCH="${PORCH:-$HARNESS/Porch}" PACKET="${PACKET:-$HARNESS/Packet}" MCPSERVER="${MCPSERVER:-$HARNESS/McpServer}"
 docker compose -f stack.yml down -v --remove-orphans 2>/dev/null
 [ "${1:-}" = down ] && exit
 docker compose -f stack.yml up -d --quiet-pull 2>/dev/null

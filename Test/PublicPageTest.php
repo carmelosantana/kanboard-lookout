@@ -1,0 +1,571 @@
+<?php
+
+namespace Kanboard\Plugin\Lookout\Test;
+
+use InvalidArgumentException;
+use Kanboard\Core\Security\Role;
+use Kanboard\Plugin\Lookout\Model\PublicWords;
+use Kanboard\Plugin\Lookout\Net\Intake;
+
+require_once __DIR__ . '/LookoutTestCase.php';
+require_once __DIR__ . '/PorchStub.php';
+
+/** What visitors get. Porch is a stand-in that keeps to its README; Packet too, unless the real one is here. */
+class PublicPageTest extends LookoutTestCase
+{
+    private int $project;
+    private int $shop;
+    private int $pay;
+    private PorchStub $porch;
+    private IntakeStub $intake;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->container['porchPages'] = $this->porch = new PorchStub();
+        $this->container['porchSettings'] = $this->porch;
+        $this->container['lookoutIntake'] = $this->intake = new IntakeStub($this->container);
+        $this->project = $this->project('CANARY project');
+        $this->shop = $this->site($this->project, 'https://CANARY-shop.internal.example/secret?key=CANARY | CANARY shop');
+        $this->pay = $this->site($this->project, 'pay.internal.example | CANARY pay');
+        $this->member($this->project, $this->login('canary-ana'), Role::PROJECT_MANAGER);
+        $this->porch->add($this->project, 1);
+        $this->kind()['changed']($this->page(), 'created');
+        $this->container['lookoutPageActions']->update(1, ['services' => [
+            ['monitor_id' => $this->pay, 'name' => 'Checkout', 'group' => 'Shop', 'about' => 'Paying for an order'], ['monitor_id' => $this->shop, 'name' => 'Shop', 'group' => 'Shop', 'speed' => false],
+        ]]);
+        $this->container['lookoutSettings']->keep('ran_at', $this->now);
+    }
+
+    private function kind(): array
+    {
+        return array_find($this->container['hook']->getListeners('porch:kinds')[0](), static fn (array $k): bool => $k['kind'] === 'uptime');
+    }
+
+    private function page(int $id = 1): array
+    {
+        return $this->porch->find($id);
+    }
+
+    private function asks(string $path, array $body = [], string $method = 'GET', array $query = []): ?array
+    {
+        return $this->kind()['answer']($this->page(), [
+            'method' => $method, 'path' => $path, 'query' => $query, 'base' => '/porch/sunroom', 'address' => 'https://kb.example/porch/sunroom',
+            'body' => static fn (): string => http_build_query($body), 'type' => 'application/x-www-form-urlencoded', 'accept' => 'text/html', 'ip' => '203.0.113.9',
+        ]);
+    }
+
+    private function sees(): array
+    {
+        return $this->container['lookoutPublic']->view($this->page());
+    }
+
+    private function service(string $name): array
+    {
+        return array_find(array_merge(...array_column($this->sees()['groups'], 'services')), static fn (array $s): bool => $s['name'] === $name);
+    }
+
+    private function issues(string $action, mixed ...$args): array
+    {
+        return $this->container['lookoutIssueActions']->$action(...$args);
+    }
+
+    private function down(string ...$hosts): void
+    {
+        foreach ($hosts as $host) {
+            $this->net[$host] = ['error' => 'http', 'status' => 502];
+        }
+        $this->sweep();
+    }
+
+    // --- What is shown ------------------------------------------------------------------------------------------------
+
+    public function testOnlyWhatWasChosenIsShownUnderItsPublicName(): void
+    {
+        $hidden = $this->site($this->project, 'hidden.example | CANARY hidden');
+        $this->assertSame([['Shop', ['Checkout', 'Shop']]], array_map(static fn (array $g): array => [$g['name'], array_column($g['services'], 'name')], $this->sees()['groups']));
+        $this->down('hidden.example');
+        $this->assertSame([], $this->sees()['open'], 'an outage of something the page does not show');
+        $this->assertSame('up', $this->service('Checkout')['state']);
+        $this->assertGreaterThan(0, $hidden);
+    }
+
+    public function testNothingInternalIsEverOnThePage(): void
+    {
+        $this->allow();
+        $this->down('CANARY-shop.internal.example', 'pay.internal.example');
+        $this->issues('note', 1, 'CANARY note');
+        $this->issues('take', 1);
+        $this->issues('write', 1, 'fixing', 'We are on it.', 30, true, 'Checkout fails');
+        $secret = $this->report(['service' => $this->service('Checkout')['key'], 'what' => 'CANARY text', 'email' => 'canary@example.org']);
+        $all = $this->container['lookoutPublic']->view($this->page());
+        $paths = ['/', '/history', '/report', '/n/' . $all['open'][0]['key'], '/r/' . $secret, '/feed.atom', '/status.json', '/badge', '/copy'];
+        foreach ($paths as $path) {
+            $answer = json_encode($this->asks($path), JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+            $this->assertStringContainsString('Sunroom', $answer . 'Sunroom');
+            $this->assertStringNotContainsStringIgnoringCase('canary', $answer, $path);
+            $this->assertStringNotContainsString('internal.example', $answer, $path);
+            $this->assertDoesNotMatchRegularExpression('/\b(502|task|monitor_id|issue_id)\b/', $answer, $path);
+        }
+        $this->assertStringNotContainsStringIgnoringCase('canary', json_encode($all));
+    }
+
+    public function testAnOutageNobodyWroteAboutIsShownAsWhatItIs(): void
+    {
+        $this->down('pay.internal.example');
+        $open = $this->sees()['open'];
+        $this->assertCount(1, $open);
+        $this->assertSame([null, null, null, 'outage', [$this->service('Checkout')['key']], []], [$open[0]['key'], $open[0]['title'], $open[0]['stage'], $open[0]['kind'], $open[0]['services'], $open[0]['updates']]);
+        $this->assertSame('down', $this->service('Checkout')['state']);
+        $this->issues('take', 1);
+        $this->assertNotNull($this->sees()['open'][0]['someone_since']);
+
+        $this->net = [];
+        $this->sweep();
+        $this->assertSame([[], 1], [$this->sees()['open'], count($this->sees()['past'])]);
+    }
+
+    public function testOutagesFromBeforeThereWereIssuesAreInTheHistoryToo(): void
+    {
+        $this->down('pay.internal.example');
+        $this->net = [];
+        $this->sweep();
+        $before = $this->sees()['past'];
+        $this->container['db']->table('lookout_issue_incidents')->gt('issue_id', 0)->remove();
+        $this->container['db']->table('lookout_issue_monitors')->gt('issue_id', 0)->remove();
+        $this->container['db']->table('lookout_issues')->gt('id', 0)->remove();
+        $this->assertSame($before, $this->sees()['past'], 'an update of the plugin forgets nothing');
+        $this->container['db']->table('lookout_incidents')->gt('id', 0)->update(['ended_at' => null]);
+        $this->assertSame([1, 0], [count($this->sees()['open']), count($this->sees()['past'])]);
+    }
+
+    public function testADraftIsNotShownAndHidingTakesItAway(): void
+    {
+        $id = $this->issues('create', $this->project, 'outage', 'Emails arrive late', [], 'looking', 'We are looking.')['id'];
+        $this->assertSame([], $this->sees()['open']);
+        $this->issues('show', $id, true);
+        $key = $this->sees()['open'][0]['key'];
+        $this->assertNotNull($this->asks('/n/' . $key));
+        $this->issues('show', $id, false);
+        $this->assertSame([[], null], [$this->sees()['open'], $this->asks('/n/' . $key)]);
+        $this->assertNull($this->asks('/n/' . $id), 'numbers are not addresses');
+    }
+
+    public function testANoticeAboutSomethingElseIsNotOnThisPage(): void
+    {
+        $other = $this->site($this->project, 'other.example');
+        $id = $this->issues('create', $this->project, 'outage', 'Something else', [$other], 'looking', 'Looking.', null, true)['id'];
+        $this->assertSame([], $this->sees()['open']);
+        $key = $this->container['lookoutIssues']->find($id)['public_key'];
+        $this->assertNull($this->asks('/n/' . $key));
+    }
+
+    public function testATimeNobodyCheckedIsNeverUpNorDown(): void
+    {
+        $this->now += 3600;
+        $view = $this->sees();
+        $this->assertTrue($view['checks']['stalled']);
+        $this->assertSame(['unknown', 'unknown'], array_column($view['groups'][0]['services'], 'state'));
+        $this->container['lookoutSettings']->keep('ran_at', $this->now);
+        $this->container['lookoutSettings']->stop('checks', true, $this->now);
+        $this->assertTrue($this->sees()['checks']['stalled']);
+    }
+
+    /** A hole after we began is ours to admit. Only the time before we began is "not watched yet". */
+    public function testADayNobodyCheckedIsNotADayBeforeWeWatched(): void
+    {
+        $today = intdiv($this->now, 86400) * 86400;
+        $this->container['db']->table('lookout_monitors')->eq('id', $this->pay)->update(['created_at' => $today - 3 * 86400 + 3600]);
+        foreach ([3 => 82800, 1 => 86400] as $ago => $up) {
+            $this->container['db']->table('lookout_days')->insert(['monitor_id' => $this->pay, 'day' => $today - $ago * 86400, 'up_s' => $up, 'down_s' => 0, 'held_s' => 0]);
+        }
+        $service = $this->service('Checkout');
+        $this->assertSame(['empty', 'up', 'unknown', 'up'], array_slice(array_map(PublicWords::day(...), $service['days']), -5, 4));
+        $this->assertStringEndsWith(': not checked for 1 day', PublicWords::dayText($service['days'][87]));
+        $this->assertSame(count(array_filter($service['days'], static fn (array $d): bool => $d['known'] && $d['up_s'] > 0)), $service['watched_days'], 'the percentage covers only the days we looked');
+    }
+
+    public function testUptimeIsRoundedDownAndMaintenanceCountsForNeither(): void
+    {
+        $today = intdiv($this->now, 86400) * 86400;
+        for ($i = 1; $i <= 20; ++$i) {
+            $this->container['db']->table('lookout_days')->insert(['monitor_id' => $this->pay, 'day' => $today - $i * 86400, 'up_s' => 86399 - ($i === 3 ? 3600 : 0), 'down_s' => $i === 1 ? 1 : 0, 'held_s' => $i === 3 ? 3600 : 0]);
+        }
+        $this->container['configModel']->save(['lookout_keep_hours' => 14]);
+        $s = $this->service('Checkout');
+        $this->assertCount(90, $s['days']);
+        $this->assertSame('99.99', $s['uptime_90d'], 'one second down is not 100');
+        $third = array_find($s['days'], static fn (array $d): bool => $d['day'] === gmdate('Y-m-d', $today - 3 * 86400));
+        $this->assertSame([true, 3600, 0], [$third['known'], $third['planned_s'], $third['down_s']]);
+        $this->assertNull($this->service('Shop')['speed'], 'the manager keeps response times off');
+        $this->assertCount(24, $s['speed']);
+    }
+
+    public function testPlannedWorkIsAheadThenUnderWayThenPast(): void
+    {
+        $from = $this->now + 600;
+        $this->issues('create', $this->project, 'planned', 'Moving the shop', [$this->shop], null, 'Off for an hour.', null, true, $from, $from + 3600);
+        $this->assertSame(['Moving the shop'], array_column($this->sees()['upcoming'], 'title'));
+        $this->now = $from - 60;
+        $this->sweep();
+        $this->assertSame([[], ['under_way'], 'planned'], [$this->sees()['upcoming'], array_column($this->sees()['open'], 'stage'), $this->service('Shop')['state']]);
+        $this->now = $from + 3600;
+        $this->sweep();
+        $this->assertSame([[], [], ['Moving the shop']], [$this->sees()['upcoming'], $this->sees()['open'], array_column($this->sees()['past'], 'title')]);
+    }
+
+    // --- How it reads --------------------------------------------------------------------------------------------------
+
+    /** Parsed the way a browser does it. Nothing in it may need what the policy forbids. */
+    private function html(string $path, array $query = [], array $post = []): \Dom\HTMLDocument
+    {
+        $body = $this->asks($path, $post, $post === [] ? 'GET' : 'POST', $query)['page']['body'];
+        libxml_use_internal_errors(true);
+        $doc = \Dom\HTMLDocument::createFromString('<!DOCTYPE html><title>x</title>' . $body);
+        $this->assertSame([], array_map(static fn (\LibXMLError $e): string => trim($e->message), libxml_get_errors()), $path);
+        libxml_clear_errors();
+        $this->assertSame([1, 1, 0], [$doc->querySelectorAll('h1')->length, $doc->querySelectorAll('main')->length, $doc->querySelectorAll('[style], [onclick], script, style, noscript')->length], $path);
+
+        return $doc;
+    }
+
+    private static function words(\Dom\HTMLDocument $doc, string $at = 'main'): string
+    {
+        return trim((string) preg_replace('/\s+/u', ' ', implode(' ', array_map(static fn (\Dom\Element $e): string => $e->textContent, iterator_to_array($doc->querySelectorAll($at))))));
+    }
+
+    public function testEveryPageIsWholeWithoutAScript(): void
+    {
+        $this->allow();
+        $this->down('pay.internal.example');
+        $this->issues('write', 1, 'fixing', "First.\nYou have <b>not</b> been charged.", 30, true, 'Checkout fails for some people');
+        $secret = $this->report(['service' => 'other', 'what' => 'x']);
+        foreach (['/', '/history', '/follow', '/report', '/n/' . $this->sees()['open'][0]['key'], '/r/' . $secret] as $path) {
+            $doc = $this->html($path);
+            foreach ($doc->querySelectorAll('time') as $time) {
+                $this->assertMatchesRegularExpression('/\d\d:\d\d|\d{4}/', $time->textContent, $path);
+            }
+        }
+        $home = $this->html('/');
+        $this->assertSame('Checkout fails for some people', self::words($home, 'h1'));
+        $this->assertSame('First. You have <b>not</b> been charged.', self::words($home, '.up-lead p:first-child'));
+        $this->assertStringContainsString('Shop still works.', self::words($home, '.up-lead'));
+        $this->assertStringContainsString('in 30 minutes', self::words($home, '.up-due'));
+        $this->assertStringContainsString($this->sees()['page']['address'] . '/r/' . $secret, self::words($this->html('/r/' . $secret), '.up-address'));
+        $this->assertStringContainsString('r/<wbr>' . $secret . '</code>', $this->html('/r/' . $secret)->saveHtml(), 'a long address breaks after a slash, not inside a word');
+    }
+
+    public function testTwoProblemsAreBothTold(): void
+    {
+        $this->down('pay.internal.example');
+        $this->issues('write', 1, 'fixing', 'We are on it.', 30, true, 'Checkout fails');
+        $this->now += 60;
+        $this->issues('create', $this->project, 'outage', 'Emails arrive late', [], 'looking', 'We are looking.', 90, true);
+        $home = $this->html('/');
+        $this->assertStringEndsWith(', and 1 more problem', self::words($home, 'h1'));
+        foreach (['Checkout fails', 'We are on it.', 'Emails arrive late', 'We are looking.', 'in 29 minutes', 'in 1 hour 30 minutes'] as $said) {
+            $this->assertStringContainsString($said, self::words($home), $said);
+        }
+        $this->assertSame(2, $home->querySelectorAll('[data-due]')->length);
+        $this->assertStringNotContainsString('still work', self::words($home), 'a notice about nothing we name may touch anything');
+    }
+
+    public function testALatePromiseSaysSo(): void
+    {
+        $this->down('pay.internal.example');
+        $this->issues('write', 1, 'fixing', 'We are on it.', 5, true, 'Checkout fails');
+        $this->now += 12 * 60;
+        $this->container['lookoutSettings']->keep('ran_at', $this->now);
+        $due = self::words($this->html('/'), '.up-due.late');
+        foreach (['You should have heard from us by', '7 minutes late', 'We are late.'] as $said) {
+            $this->assertStringContainsString($said, $due);
+        }
+    }
+
+    public function testNobodyIsSaidToBeOnItUntilSomebodyIs(): void
+    {
+        $this->allow();
+        $this->down('pay.internal.example');
+        $text = self::words($this->html('/'));
+        $this->assertStringContainsString('Nobody from our team has taken it on yet', $text);
+        $this->assertStringContainsString('We have not said yet when the next update comes.', $text);
+        $this->assertStringContainsString('Our checks see this already', self::words($this->html('/report'), '.up-known'));
+        $this->issues('take', 1);
+        $this->assertStringContainsString('Somebody from our team has been on it since', self::words($this->html('/')));
+    }
+
+    public function testAFormThatDidNotGetThroughSaysSoFirst(): void
+    {
+        $this->allow();
+        $typed = ['service' => 'other', 'what' => 'Long words I do not want to lose', 'email' => 'lena@example.org'];
+        $wrong = $this->html('/report', [], ['what' => ''] + $typed);
+        $this->assertSame(['what', 'what-wrong what-hint'], [$wrong->querySelector('[autofocus]')->id, $wrong->getElementById('what')->getAttribute('aria-describedby')]);
+        foreach ([429 => 'Too many reports right now', 503 => 'Your report did not get through'] as $status => $says) {
+            $this->intake->status = $status;
+            $doc = $this->html('/report', [], $typed);
+            $this->assertStringStartsWith($says, self::words($doc, '[role=alert][autofocus]'));
+            $this->assertSame([$typed['what'], $typed['email'], 'other'], [trim($doc->getElementById('what')->textContent), $doc->getElementById('email')->getAttribute('value'), $doc->querySelector('option[selected]')->getAttribute('value')]);
+        }
+    }
+
+    // --- Reports -------------------------------------------------------------------------------------------------------
+
+    /** @return string the private link's secret */
+    private function report(array $fields): string
+    {
+        $answer = $this->asks('/report', $fields, 'POST');
+        $this->assertSame(303, $answer['status'], json_encode($answer));
+        $this->assertMatchesRegularExpression('~\A/porch/sunroom/r/[A-Za-z0-9_-]{22}\z~', $answer['headers']['Location']);
+
+        return substr($answer['headers']['Location'], strlen('/porch/sunroom/r/'));
+    }
+
+    private function allow(bool $on = true): void
+    {
+        $this->container['lookoutPageActions']->update(1, ['reports' => $on]);
+    }
+
+    public function testAReportBecomesACardInTheIssuesLaneAndNothingElse(): void
+    {
+        $this->assertNull($this->asks('/report'), 'off until a manager turns it on');
+        $this->allow();
+        $this->assertTrue($this->sees()['page']['takes_reports']);
+        $secret = $this->report(['service' => $this->service('Checkout')['key'], 'what' => "It says error 7.\nTwice.", 'email' => 'lena@example.org']);
+        $row = $this->rows('reports')[0];
+        $this->assertSame([$this->pay, 'received', null, hash('sha256', $secret)], [(int) $row['monitor_id'], $row['state'], $row['issue_id'], $row['secret_hash']]);
+        $this->assertStringNotContainsString('error 7', json_encode($row));
+        $this->assertStringNotContainsString('lena', json_encode($row));
+        $task = $this->container['taskFinderModel']->getById($row['task_id']);
+        $this->assertSame('Checkout: It says error 7.', $task['title']);
+        $this->assertSame('Issues', $this->container['swimlaneModel']->getNameById($task['swimlane_id']));
+        $this->assertSame('up', $this->service('Checkout')['state'], 'people can say what they want, the checks decide');
+        $this->assertSame([], $this->sees()['open']);
+    }
+
+    public function testWrongFieldsAreAnsweredAndNothingIsMade(): void
+    {
+        $this->allow();
+        $answer = $this->asks('/report', ['service' => 'nope', 'what' => ' ', 'email' => 'not an address'], 'POST');
+        $this->assertSame(422, $answer['status']);
+        $this->assertStringContainsString('not an address', $answer['page']['body'], 'what was typed is still there');
+        $this->assertSame([[], 0], [$this->rows('reports'), $this->intake->handed]);
+        $this->intake->status = 429;
+        $this->assertSame(429, $this->asks('/report', ['service' => 'other', 'what' => 'x'], 'POST')['status']);
+        $this->intake->status = 503;
+        $this->assertSame(503, $this->asks('/report', ['service' => 'other', 'what' => 'x'], 'POST')['status']);
+        $this->assertSame([], $this->rows('reports'));
+    }
+
+    public function testSendingTheSameFormTwiceIsOneReport(): void
+    {
+        $this->allow();
+        preg_match('/name="once" value="([^"]+)"/', $this->asks('/report')['page']['body'], $once);
+        $fields = ['service' => 'other', 'what' => 'x', 'once' => $once[1]];
+        $this->assertSame([$once[1], $once[1], 1, 1], [$this->report($fields), $this->report($fields), count($this->rows('reports')), $this->intake->handed]);
+        $this->intake->status = 503;
+        $this->asks('/report', ['once' => str_repeat('b', 22)] + $fields, 'POST');
+        $this->assertCount(1, $this->rows('reports'), 'what failed can be sent again');
+    }
+
+    public function testAPageTakesOnlySoManyReportsAnHour(): void
+    {
+        $this->allow();
+        for ($i = 0; $i < 30; ++$i) {
+            $this->report(['service' => 'other', 'what' => 'x' . $i]);
+        }
+        $this->assertSame([429, 30], [$this->asks('/report', ['service' => 'other', 'what' => 'x'], 'POST')['status'], count($this->rows('reports'))]);
+        $this->now += 3601;
+        $this->report(['service' => 'other', 'what' => 'x']);
+    }
+
+    public function testWhoToldUsFirstGetsTheCreditAndSeesWhatCameOfIt(): void
+    {
+        $this->allow();
+        $key = $this->service('Checkout')['key'];
+        $secret = $this->report(['service' => $key, 'what' => 'Paying fails.']);
+        $this->assertSame('received', $this->receipt($secret)['state']);
+        $this->now += 120;
+        $this->down('pay.internal.example');
+        $this->assertSame(['minutes' => 3], $this->sees()['open'][0]['told_first']);
+        $this->assertSame(['linked', null], [$this->receipt($secret)['state'], $this->receipt($secret)['notice']]);
+        $later = $this->report(['service' => $key, 'what' => 'Me too.']);
+        $this->assertSame('linked', $this->receipt($later)['state']);
+
+        $this->issues('write', 1, 'fixing', 'Found it.', null, true, 'Checkout fails');
+        $this->assertSame($this->sees()['open'][0]['key'], $this->receipt($secret)['notice']['key']);
+        $this->issues('write', 1, 'over', 'Fixed.', null);
+        $this->assertSame('fixed', $this->receipt($secret)['state']);
+        $this->assertNull($this->asks('/r/' . str_repeat('a', 22)));
+    }
+
+    private function receipt(string $secret): array
+    {
+        return $this->container['lookoutReports']->receipt($this->page(), $secret);
+    }
+
+    public function testTheTeamCanAnswerAndLinkAndClosingTheCardClosesIt(): void
+    {
+        $this->allow();
+        $do = $this->container['lookoutPageActions'];
+        $first = $this->report(['service' => 'other', 'what' => 'Photos are gone.']);
+        $second = $this->report(['service' => 'other', 'what' => 'Mail is late.']);
+        $do->answer(1, 'Please send them again.', true);
+        $this->assertSame(['fixed', 'Please send them again.'], [$this->receipt($first)['state'], $this->receipt($first)['reply']]);
+
+        $issue = $this->issues('create', $this->project, 'outage', 'Mail is late', [], 'looking', 'Looking.', null, true)['id'];
+        $do->link(2, $issue);
+        $this->assertSame('linked', $this->receipt($second)['state']);
+        $this->assertSame(1, $this->issues('issue', $issue)['reports']);
+        $do->link(2, null);
+        $this->container['taskStatusModel']->close($this->rows('reports')[1]['task_id']);
+        $this->assertSame('closed', $this->receipt($second)['state']);
+        $list = $do->reports($this->project);
+        $this->assertSame([2, 1], array_column($list['reports'], 'id'));
+        $this->assertStringNotContainsString('Photos', json_encode($list), 'the words are in the card');
+    }
+
+    public function testReportsNeedPacketAndAnHonestReasonWhenTheyCantWork(): void
+    {
+        $this->intake->refusal = 'Install Packet to take reports.';
+        try {
+            $this->allow();
+            $this->fail('Turned on without Packet.');
+        } catch (InvalidArgumentException $e) {
+            $this->assertStringContainsString('Packet', $e->getMessage());
+        }
+        $this->intake->refusal = null;
+        $this->allow();
+        $this->allow(false);
+        $this->assertSame([null, 'off'], [$this->asks('/report'), $this->intake->state]);
+    }
+
+    // --- Following -----------------------------------------------------------------------------------------------------
+
+    public function testTheFeedTheJsonAndTheBadgeSayTheSame(): void
+    {
+        $this->issues('create', $this->project, 'outage', 'Emails <late> & lost', [], 'looking', 'We are "looking".', null, true);
+        $feed = $this->asks('/feed.atom');
+        $xml = simplexml_load_string($feed['body']);
+        $this->assertSame('application/atom+xml; charset=utf-8', $feed['type']);
+        $this->assertSame('Emails <late> & lost', (string) $xml->entry[0]->title);
+        $this->assertStringStartsWith('https://kb.example/porch/sunroom/n/', (string) $xml->entry[0]->link['href']);
+
+        $json = json_decode($this->asks('/status.json')['body'], true, 32, JSON_THROW_ON_ERROR);
+        $this->assertSame(['Sunroom', 'trouble', 'Emails <late> & lost'], [$json['page']['title'], $json['state'], $json['open'][0]['title']]);
+        $this->assertSame('*', $this->asks('/status.json')['headers']['Access-Control-Allow-Origin']);
+        $badge = $this->asks('/badge');
+        $this->assertSame('image/svg+xml', $badge['type']);
+        $this->assertNotFalse(simplexml_load_string($badge['body']));
+        $this->assertStringContainsString('Trouble', $badge['body']);
+    }
+
+    public function testTheCopyStandsAlone(): void
+    {
+        $this->allow();
+        $copy = $this->asks('/copy');
+        $this->assertStringNotContainsString('<link rel="stylesheet"', $copy['body']);
+        $this->assertStringNotContainsString('<script', $copy['body']);
+        $this->assertDoesNotMatchRegularExpression('~<form|/report"~', $copy['body'], 'nothing that needs our server');
+        $this->assertStringContainsString(gmdate('Y-m-d\TH:i:s\Z', $this->now), $copy['body']);
+        $this->assertNotSame([], $copy['styles']);
+        $doc = \Dom\HTMLDocument::createFromString($copy['body']);
+        $this->assertSame(['#main', '#main', 'https://sunroom.example/'], array_map(static fn (\Dom\Element $a): string => $a->getAttribute('href'), iterator_to_array($doc->querySelectorAll('a'))));
+    }
+
+    // --- Setting it up -------------------------------------------------------------------------------------------------
+
+    public function testAPageNeedsAServiceBeforeItCanBePublished(): void
+    {
+        $this->assertNull($this->kind()['ready']($this->page()));
+        $do = $this->container['lookoutPageActions'];
+        $do->update(1, ['services' => []]);
+        $this->assertNotNull($this->kind()['ready']($this->page()));
+        $other = $this->site($this->project('Other'), 'foreign.example');
+        foreach ([[['monitor_id' => $other, 'name' => 'x']], [['monitor_id' => $this->shop, 'name' => '']], [['monitor_id' => $this->shop, 'name' => 'a'], ['monitor_id' => $this->shop, 'name' => 'b']]] as $wrong) {
+            try {
+                $do->update(1, ['services' => $wrong]);
+                $this->fail(json_encode($wrong));
+            } catch (InvalidArgumentException) {
+                $this->assertSame([], $do->page(1)['services']);
+            }
+        }
+    }
+
+    /** What an agent sends: one site at a time, and only what changes. */
+    public function testOneSiteAtATimeKeepsTheOthersAsTheyAre(): void
+    {
+        $do = $this->container['lookoutPageActions'];
+        $names = static fn (array $page): array => array_column($page['services'], 'name');
+        $key = $this->service('Checkout')['key'];
+        $blog = $this->site($this->project, 'blog.internal.example');
+
+        $this->assertSame(['Checkout', 'Shop', 'Blog'], $names($do->put(1, $blog, ['name' => 'Blog'])), 'a new one goes last');
+        $this->assertSame(['Blog', 'Checkout', 'Shop'], $names($do->put(1, $blog, ['place' => 1])));
+        $page = $do->put(1, $this->pay, ['name' => 'Paying', 'about' => '']);
+        $this->assertSame(['Blog', 'Paying', 'Shop'], $names($page));
+        $this->assertSame(['monitor_id' => $this->pay, 'key' => $key, 'name' => 'Paying', 'group' => 'Shop', 'about' => '', 'speed' => true], $page['services'][1]);
+        $this->assertSame(['Blog', 'Shop'], $names($do->drop(1, $this->pay)));
+        $this->assertSame(['Shop', 'Blog'], $names($do->put(1, $blog, ['place' => 99])), 'past the end is the end');
+
+        foreach ([fn () => $do->put(1, $this->pay, []), fn () => $do->put(1, $this->site($this->project('Other'), 'foreign.example'), ['name' => 'x']), fn () => $do->put(1, $blog, ['name' => '']), fn () => $do->drop(1, $this->pay)] as $n => $wrong) {
+            try {
+                $wrong();
+                $this->fail("Took wrong one $n.");
+            } catch (InvalidArgumentException) {
+                $this->assertSame(['Shop', 'Blog'], $names($do->page(1)));
+            }
+        }
+        $this->porch->pages[1]['published_at'] = $this->now;
+        $do->drop(1, $blog);
+        $this->expectExceptionMessage('Leave at least one');
+        $do->drop(1, $this->shop);
+    }
+
+    public function testAServiceKeepsItsPublicKeyWhenItIsRenamed(): void
+    {
+        $before = $this->service('Checkout')['key'];
+        $this->container['lookoutPageActions']->update(1, ['services' => [['monitor_id' => $this->pay, 'name' => 'Paying']]]);
+        $this->assertSame($before, $this->service('Paying')['key']);
+    }
+
+    public function testRemovingThePageTakesItsServicesReportsAndFormAlong(): void
+    {
+        $this->allow();
+        $this->report(['service' => 'other', 'what' => 'x']);
+        $this->kind()['changed']($this->page(), 'removed');
+        $this->assertSame([[], 0, 0, 'off'], [$this->rows('reports'), $this->container['db']->table('lookout_shown')->count(), $this->container['db']->table('lookout_pages')->count(), $this->intake->state]);
+    }
+
+    public function testChangesDropWhatPorchKept(): void
+    {
+        $does = function (callable $what): array {
+            $this->porch->forgotten = [];
+            $what();
+
+            return array_unique($this->porch->forgotten);
+        };
+        $this->assertSame([1], $does(fn () => $this->down('pay.internal.example')));
+        $this->assertSame([1], $does(fn () => $this->issues('write', 1, 'fixing', 'We are on it.', 30, true, 'Checkout fails')));
+        $this->net = [];
+        $this->assertSame([1], $does(fn () => $this->sweep()), 'the checks pass again, and only a person ends what a person wrote');
+        $this->assertNotNull($this->sees()['open'][0]['works_since']);
+        $this->assertSame([], $does(fn () => $this->sweep()), 'nothing new, nothing dropped');
+    }
+
+    public function testFootfallsSitesOfPublicPagesAreNotWatched(): void
+    {
+        $this->container['footfallSites'] = static fn (): object => new class {
+            public function forProject(int $id): array
+            {
+                return [['id' => 5, 'name' => 'Real', 'domain' => 'real.example', 'project_id' => $id], ['id' => 6, 'name' => 'Status page', 'domain' => 'status.example', 'project_id' => $id]];
+            }
+        };
+        $this->container['porchVisits'] = static fn (): object => new class {
+            public function sites(): array
+            {
+                return [6];
+            }
+        };
+        $this->assertSame(['Real'], array_column($this->container['lookoutSites']->found($this->project), 'name'));
+    }
+}
