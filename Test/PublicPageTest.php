@@ -370,12 +370,17 @@ class PublicPageTest extends LookoutTestCase
     public function testAPageTakesOnlySoManyReportsAnHour(): void
     {
         $this->allow();
-        for ($i = 0; $i < 30; ++$i) {
-            $this->report(['service' => 'other', 'what' => 'x' . $i]);
+        $limits = [];
+        for ($hour = 0; $hour < 5; ++$hour) {
+            for ($taken = 0; $this->asks('/report', ['service' => 'other', 'what' => 'x'], 'POST')['status'] === 303; ++$taken) {
+                $this->assertLessThan(40, $taken);
+            }
+            $this->assertSame(429, $this->asks('/report', ['service' => 'other', 'what' => 'x'], 'POST')['status']);
+            $this->assertGreaterThanOrEqual(20, $taken);
+            $limits[] = $taken;
+            $this->now += 7200;
         }
-        $this->assertSame([429, 30], [$this->asks('/report', ['service' => 'other', 'what' => 'x'], 'POST')['status'], count($this->rows('reports'))]);
-        $this->now += 3601;
-        $this->report(['service' => 'other', 'what' => 'x']);
+        $this->assertGreaterThan(1, count(array_unique($limits)), 'who runs into it can\'t tell how many there were');
     }
 
     public function testWhoToldUsFirstGetsTheCreditAndSeesWhatCameOfIt(): void
@@ -567,5 +572,128 @@ class PublicPageTest extends LookoutTestCase
             }
         };
         $this->assertSame(['Real'], array_column($this->container['lookoutSites']->found($this->project), 'name'));
+    }
+
+    // --- Drafts and what is hidden change nothing here ----------------------------------------------------------------
+
+    private function denied(callable $try, string $why): void
+    {
+        try {
+            $try();
+        } catch (\JsonRPC\Exception\AccessDeniedException) {
+            $this->addToAssertionCount(1);
+
+            return;
+        }
+        $this->fail($why);
+    }
+
+    public function testAnAgentLimitedToDraftsChangesNothingAVisitorSees(): void
+    {
+        $this->allow();
+        $secret = $this->report(['service' => $this->service('Checkout')['key'], 'what' => 'Paying fails.']);
+        $fixed = $this->issues('create', $this->project, 'outage', 'Something fixed', [], 'looking', 'x', null, true)['id'];
+        $this->issues('write', $fixed, 'over', 'Done.');
+        $this->porch->agents = 'draft';
+        $this->container['lookoutAccess']->via('mcp');
+        $this->denied(fn () => $this->container['lookoutPageActions']->link(1, $fixed), 'link');
+        $this->denied(fn () => $this->container['lookoutPageActions']->link(1, null), 'unlink');
+        $this->issues('create', $this->project, 'outage', 'A draft', [$this->pay], 'looking', 'x');
+        $this->assertSame('received', $this->receipt($secret)['state']);
+
+        $this->now += 120;
+        $this->down('pay.internal.example');
+        $before = $this->sees()['open'];
+        $this->assertCount(1, $before);
+        $this->denied(fn () => $this->issues('write', 3, 'over', 'It is over.'), 'a report hangs on it');
+        $this->down('CANARY-shop.internal.example');
+        $this->now += 600;
+        $both = $this->sees()['open'];
+        foreach ($this->issues('issues', $this->project)['issues'] as $issue) {
+            if (!$issue['shown'] && $issue['reports'] === 0) {
+                $this->issues('write', $issue['id'], 'over', 'It is over.', null, null, 'A title');
+            }
+        }
+        $this->assertSame($both, $this->sees()['open'], 'the bare fact stays while somebody drafts');
+    }
+
+    public function testRemovingAMonitorShowsItsIssueNowhereElse(): void
+    {
+        $other = $this->site($this->project, 'other.example');
+        $id = $this->issues('create', $this->project, 'outage', 'Something else', [$other], 'looking', 'Looking.', null, true)['id'];
+        $key = $this->container['lookoutIssues']->find($id)['public_key'];
+        $this->container['lookoutActions']->remove([$other]);
+        $this->assertSame([[], null], [$this->sees()['open'], $this->asks('/n/' . $key)]);
+        $this->issues('edit', $id, ['title' => 'Renamed']);
+        $this->assertSame([], $this->sees()['open']);
+        $this->issues('edit', $id, ['monitor_ids' => []]);
+        $this->assertSame(['Renamed'], array_column($this->sees()['open'], 'title'), 'a person said that it is about everything');
+    }
+
+    public function testWhatIsHiddenLendsNoTimesToWhatIsShown(): void
+    {
+        $this->allow();
+        $this->site($this->project, 'hidden.example | CANARY hidden');
+        $this->down('hidden.example');
+        $this->now += 120;
+        $this->down('pay.internal.example');
+        $this->assertCount(1, $this->rows('issues'), 'one issue for the team');
+        [$hidden, $pay] = $this->rows('incidents');
+        $this->container['lookoutActions']->take((int) $hidden['id']);
+        $open = $this->sees()['open'][0];
+        $this->assertSame([strtotime($open['started_at']), $open['someone_since']], [(int) $pay['started_at'], null]);
+        $secret = $this->report(['service' => $this->service('Checkout')['key'], 'what' => 'Paying fails.']);
+
+        unset($this->net['pay.internal.example']);
+        $this->sweep();
+        $past = $this->sees()['past'];
+        $this->assertSame([[], (int) $this->rows('incidents')[1]['ended_at'], 'fixed'], [$this->sees()['open'], strtotime($past[0]['ended_at']), $this->receipt($secret)['state']]);
+        $this->issues('show', 1, true, 'Checkout fails');
+        $shown = $this->sees()['open'][0];
+        $this->assertSame([(int) $pay['started_at'], (int) $this->rows('incidents')[1]['ended_at'], null], [strtotime($shown['started_at']), strtotime($shown['works_since']), $shown['someone_since']]);
+        $works = $shown['works_since'];
+        $this->now += 600;
+        $this->net = [];
+        $this->sweep();
+        $this->assertSame($works, $this->sees()['open'][0]['works_since']);
+    }
+
+    public function testAPagePublishedMeanwhileIsNotChangedByADraft(): void
+    {
+        $this->porch->agents = 'draft';
+        $this->container['lookoutAccess']->via('mcp');
+        $do = $this->container['lookoutPageActions'];
+        $do->put(1, $this->pay, ['name' => 'Paying']);
+        $this->porch->held = fn () => $this->porch->pages[1]['published_at'] = $this->now;
+        foreach (['put' => [$this->pay, ['name' => 'Mine now']], 'drop' => [$this->pay], 'update' => [['services' => [['monitor_id' => $this->pay, 'name' => 'Mine now']]]]] as $action => $args) {
+            $this->porch->pages[1]['published_at'] = null;
+            $this->denied(fn () => $do->$action(1, ...$args), $action);
+        }
+        $this->porch->pages[1]['published_at'] = null;
+        $this->denied(fn () => $do->update(1, ['reports' => true]), 'reports');
+        $this->assertSame(['Paying', 'off'], [array_find($do->page(1)['services'], fn (array $s): bool => $s['monitor_id'] === $this->pay)['name'], $this->intake->state ?: 'off']);
+    }
+
+    public function testAskingForNothingCostsNothing(): void
+    {
+        $this->allow();
+        for ($i = 0; $i < 30; ++$i) {
+            $this->issues('create', $this->project, 'outage', 'Trouble ' . $i, [$this->pay], 'looking', 'x', null, true);
+            $this->site($this->project, "s$i.example");
+        }
+        $this->container['lookoutPageActions']->update(1, ['services' => array_map(static fn (array $m): array => ['monitor_id' => (int) $m['id'], 'name' => 'S' . $m['id']], $this->container['lookoutMonitors']->forProject($this->project))]);
+        $cost = function (string $path, array $post = []): int {
+            $db = $this->container['db'];
+            $before = $db->getStatementHandler()->getNbQueries();
+            $this->asks($path, $post, $post === [] ? 'GET' : 'POST');
+
+            return $db->getStatementHandler()->getNbQueries() - $before;
+        };
+        $this->assertLessThanOrEqual(2, $cost('/n/abcdefgh'));
+        $this->assertSame(0, $cost('/n/not-a-key'));
+        foreach (['/report' => [], '/n/' . $this->sees()['open'][0]['key'] => [], '/r/' . str_repeat('a', 22) => []] as $path => $post) {
+            $this->assertLessThan(20, $cost($path, $post), $path);
+        }
+        $this->assertLessThan(20, $cost('/report', ['service' => 'nope', 'what' => '']), 'a form that is wrong');
     }
 }

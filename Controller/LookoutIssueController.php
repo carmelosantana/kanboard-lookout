@@ -56,7 +56,12 @@ final class LookoutIssueController extends BaseController
         [$project, $id] = $this->theIssue();
         $this->attempt(function () use ($id): void {
             $monitors = $this->sent('monitors');
-            $changes = ['title' => $this->text('title'), 'monitor_ids' => is_array($monitors) ? $monitors : []];
+            $changes = ['title' => $this->text('title')];
+            $chosen = array_map(intval(...), is_array($monitors) ? array_values($monitors) : []);
+            sort($chosen);
+            if ($chosen !== $this->lookoutIssues->monitorIds($id)) { // sites that are gone don't make it about everything
+                $changes['monitor_ids'] = $chosen;
+            }
             if ($this->text('starts') !== '') {
                 $changes += ['starts_at' => $this->clock($this->text('starts')), 'ends_at' => $this->clock($this->text('ends'))];
             }

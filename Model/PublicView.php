@@ -20,13 +20,48 @@ final class PublicView extends Base
         $now = ($this->lookoutClock)();
         $project = (int) $page['project_id'];
         $services = $this->lookoutShown->services($page);
-        $keys = array_column($services, 'public_key', 'monitor_id');
         $engine = $this->lookoutOverview->engine($now);
         $stalled = $engine['stale'] || $this->lookoutOverview->stopped($project) !== null;
-        $notices = $this->notices($project, $keys, $now);
+
+        return $this->frame($page, $services, fn (array $service): array => $this->service($service, $stalled, $now), $now) + [
+            'checks' => ['last_at' => $engine['ran_at'] === 0 ? null : Take::iso($engine['ran_at']), 'stalled' => $stalled],
+        ] + $this->sorted($this->notices($page, $services, $now));
+    }
+
+    /**
+     * Enough for a form, a receipt or one notice, without a look at the days and hours of every site. Nobody keeps those
+     * pages, so each costs what it costs.
+     */
+    public function small(array $page, bool $open = false): array
+    {
+        $now = ($this->lookoutClock)();
+        $services = $this->lookoutShown->services($page);
+
+        return $this->frame($page, $services, static fn (array $s): array => ['key' => $s['public_key'], 'name' => $s['name']], $now)
+            + $this->sorted($open ? $this->notices($page, $services, $now, true) : []);
+    }
+
+    /** The notice with this key, if a person showed it and it is about something on this page. */
+    public function notice(array $page, string $key): ?array
+    {
+        $issue = preg_match('/\A[a-z2-9]{8}\z/', $key) === 1 ? $this->db->table(Issues::TABLE)->eq('public_key', $key)->eq('project_id', $page['project_id'])->eq('shown', 1)->findOne() : null;
+
+        return $issue ? $this->tell($page, [$issue], $this->keys($this->lookoutShown->services($page)), ($this->lookoutClock)())[0] ?? null : null;
+    }
+
+    /** The outages of an issue that this page knows of, or null when the checks saw none at all. @return ?list<array> */
+    public function facts(array $page, array $issue): ?array
+    {
+        $all = $this->lookoutIssues->incidents((int) $issue['id']);
+
+        return $all === [] ? null : $this->ours($all, $this->keys($this->lookoutShown->services($page)));
+    }
+
+    private function frame(array $page, array $services, callable $each, int $now): array
+    {
         $groups = [];
         foreach ($services as $service) {
-            $groups[$service['team']][] = $this->service($service, $stalled, $now);
+            $groups[$service['team']][] = $each($service);
         }
 
         return [
@@ -35,12 +70,29 @@ final class PublicView extends Base
                 'title' => $page['title'], 'intro' => $page['intro'], 'home' => $page['home'] === '' ? null : ['label' => preg_replace('~\Awww\.~', '', (string) parse_url($page['home'], PHP_URL_HOST)), 'url' => $page['home']],
                 'address' => $this->container['porchPages']->address($page), 'takes_reports' => $this->lookoutShown->settings((int) $page['id'])['reports'],
             ],
-            'checks' => ['last_at' => $engine['ran_at'] === 0 ? null : Take::iso($engine['ran_at']), 'stalled' => $stalled],
             'groups' => array_map(static fn (string $name, array $all): array => ['name' => $name, 'services' => $all], array_map(strval(...), array_keys($groups)), array_values($groups)),
+        ];
+    }
+
+    private function sorted(array $notices): array
+    {
+        return [
             'open' => array_values(array_filter($notices, static fn (array $n): bool => !in_array($n['stage'], ['over', 'announced'], true))),
             'upcoming' => array_reverse(array_values(array_filter($notices, static fn (array $n): bool => $n['stage'] === 'announced'))),
             'past' => array_values(array_filter($notices, static fn (array $n): bool => $n['stage'] === 'over')),
         ];
+    }
+
+    /** @return array<int, string> monitor => public key */
+    private function keys(array $services): array
+    {
+        return array_column($services, 'public_key', 'monitor_id');
+    }
+
+    /** @param list<array> $incidents @return list<array> those of sites on the page */
+    private function ours(array $incidents, array $keys): array
+    {
+        return array_values(array_filter($incidents, static fn (array $i): bool => isset($keys[(int) $i['monitor_id']])));
     }
 
     private function service(array $shown, bool $stalled, int $now): array
@@ -96,35 +148,78 @@ final class PublicView extends Base
     }
 
     /**
-     * What this page tells: what a person showed, and outages nobody wrote about yet as the bare fact they are.
+     * What this page tells: what a person showed, and outages of its sites that nobody showed yet as the bare fact they are.
      *
-     * @param array<int, string> $keys monitor => public key
+     * @param bool $open only what is not over
      * @return list<array> the latest first
      */
-    private function notices(int $project, array $keys, int $now): array
+    private function notices(array $page, array $services, int $now, bool $open = false): array
     {
-        $issues = $this->db->table(Issues::TABLE)->eq('project_id', $project)->gt('started_at', $now - 400 * 86400)->desc('started_at')->desc('id')->limit(self::PAST)->findAll();
-        $covered = [];
-        $notices = [];
-        foreach ($issues as $issue) {
-            $all = $this->lookoutIssues->monitorIds((int) $issue['id']);
-            $mine = array_values(array_intersect_key($keys, array_flip($all)));
-            $shown = (int) $issue['shown'] === 1;
-            // About something this page does not show, or a draft, or an outage somebody chose to write about but has not shown.
-            if (($all !== [] && $mine === []) || (!$shown && ($issue['kind'] === 'planned' || $issue['title'] !== '' || $mine === []))) {
-                continue;
-            }
-            if ($shown && $issue['kind'] === 'planned' && $issue['stage'] === 'under_way') {
-                $covered = [...$covered, ...$all];
-            }
-            $notices[] = ['mine' => $all] + $this->notice($issue, $mine, $shown, $now);
-        }
-
-        $notices = [...$notices, ...$this->older($project, $keys, $now)];
+        $keys = $this->keys($services);
+        $query = $this->db->table(Issues::TABLE)->eq('project_id', $page['project_id'])->gt('started_at', $now - 400 * 86400)->desc('started_at')->desc('id')->limit(self::PAST);
+        $notices = [...$this->tell($page, ($open ? $query->neq('stage', 'over') : $query)->findAll(), $keys, $now), ...$this->older((int) $page['project_id'], $keys, $now)];
         usort($notices, static fn (array $a, array $b): int => $b['started_at'] <=> $a['started_at']);
 
+        return $notices;
+    }
+
+    /**
+     * An issue belongs to the team and may be about more than this page shows. So its times come from the outages of this
+     * page's own sites, and a site that is not here lends it neither a beginning nor an end.
+     *
+     * @param list<array> $issues
+     * @param array<int, string> $keys
+     * @return list<array>
+     */
+    private function tell(array $page, array $issues, array $keys, int $now): array
+    {
+        $ids = array_column($issues, 'id');
+        if ($ids === []) {
+            return [];
+        }
+        $of = fn (string $table) => $this->db->table($table)->in('issue_id', $ids);
+        $monitors = $incidents = $updates = $reported = [];
+        foreach ($of('lookout_issue_monitors')->asc('monitor_id')->findAll() as $row) {
+            $monitors[$row['issue_id']][] = (int) $row['monitor_id'];
+        }
+        $links = array_column($of('lookout_issue_incidents')->findAll(), 'issue_id', 'incident_id');
+        foreach ($links === [] ? [] : $this->db->table(Incidents::TABLE)->in('id', array_keys($links))->asc('id')->findAll() as $row) {
+            $incidents[$links[$row['id']]][] = $row;
+        }
+        $written = array_column(array_filter($issues, static fn (array $i): bool => (int) $i['shown'] === 1), 'id');
+        foreach ($written === [] ? [] : $this->db->table('lookout_updates')->in('issue_id', $written)->eq('team', 0)->asc('at')->asc('id')->findAll() as $row) {
+            $updates[$row['issue_id']][] = $row;
+        }
+        foreach ($of(Reports::TABLE)->eq('page_id', $page['id'])->desc('at')->findAll() as $row) {
+            if ($row['monitor_id'] === null || isset($keys[(int) $row['monitor_id']])) {
+                $reported[$row['issue_id']] = (int) $row['at'];
+            }
+        }
+
+        $covered = $notices = [];
+        foreach ($issues as $issue) {
+            $id = $issue['id'];
+            $all = $monitors[$id] ?? [];
+            $facts = isset($incidents[$id]) ? $this->ours($incidents[$id], $keys) : null;
+            if ((int) $issue['shown'] !== 1) {
+                // A draft, or planned work nobody showed, or something a person took off the page.
+                if ((int) $issue['shown'] === 0 && $issue['kind'] === 'outage' && ($facts ?? []) !== []) {
+                    $notices[] = [array_column($facts, 'monitor_id'), $this->bare($issue, $facts, $keys, $reported[$id] ?? null)];
+                }
+                continue;
+            }
+            $mine = array_values(array_intersect_key($keys, array_flip($all)));
+            if ($mine === [] && ($all !== [] || (int) $issue['everywhere'] !== 1)) {
+                continue; // about something this page does not show, or about sites that are gone
+            }
+            if ($issue['stage'] === 'under_way' && (int) $issue['holds'] === 1) {
+                $covered = [...$covered, ...$all];
+            }
+            $notices[] = [[], $this->written($issue, $facts, $mine, $updates[$id] ?? [], $reported[$id] ?? null, $now)];
+        }
+
         // Planned work that is under way explains its own outage.
-        return array_values(array_map(static fn (array $n): array => array_diff_key($n, ['mine' => 0]), array_filter($notices, static fn (array $n): bool => $n['key'] !== null || $n['stage'] === 'over' || array_diff($n['mine'], $covered) !== [])));
+        return array_column(array_filter($notices, static fn (array $n): bool => $n[1]['key'] !== null || $n[1]['stage'] === 'over' || array_diff($n[0], $covered) !== []), 1);
     }
 
     /** Outages from before Lookout kept issues. @return list<array> */
@@ -133,26 +228,47 @@ final class PublicView extends Base
         $incidents = $keys === [] ? [] : $this->db->table(Incidents::TABLE)->eq('project_id', $project)->in('monitor_id', array_keys($keys))->gt('started_at', $now - 400 * 86400)->desc('started_at')->limit(self::PAST)->findAll();
         $known = $incidents === [] ? [] : array_flip($this->db->table('lookout_issue_incidents')->in('incident_id', array_column($incidents, 'id'))->findAllByColumn('incident_id'));
 
-        return array_map(fn (array $i): array => ['mine' => [(int) $i['monitor_id']]] + $this->notice([
-            'id' => 0, 'kind' => 'outage', 'stage' => $i['ended_at'] === null ? 'looking' : 'over', 'promise_at' => null, 'kept' => 0, 'late' => 0,
-        ] + $i, [$keys[(int) $i['monitor_id']]], false, $now), array_values(array_filter($incidents, static fn (array $i): bool => !isset($known[$i['id']]))));
+        return array_map(fn (array $i): array => $this->bare(['kind' => 'outage', 'created_at' => 0], [$i], $keys, null), array_values(array_filter($incidents, static fn (array $i): bool => !isset($known[$i['id']]))));
     }
 
-    private function notice(array $issue, array $services, bool $shown, int $now): array
+    /** An outage that nobody has shown anything about. */
+    private function bare(array $issue, array $facts, array $keys, ?int $reported): array
     {
-        $id = (int) $issue['id'];
+        $ended = Issues::allOver($facts);
+
+        return [
+            'key' => null, 'kind' => 'outage', 'title' => null, 'stage' => $ended === null ? null : 'over', 'services' => array_values(array_intersect_key($keys, array_flip(array_column($facts, 'monitor_id')))),
+            'started_at' => Take::iso(self::first($facts, 'started_at')), 'ended_at' => Take::iso($ended), 'promise_at' => null, 'overdue' => false,
+            'someone_since' => $ended === null ? Take::iso(self::first(array_filter($facts, static fn (array $i): bool => $i['ended_at'] === null), 'taken_at')) : null,
+            'told_first' => Reports::first($issue, $reported, $facts), 'promises' => null, 'updates' => [], 'works_since' => null,
+        ];
+    }
+
+    /** @param ?list<array> $facts null: the checks saw nothing */
+    private function written(array $issue, ?array $facts, array $services, array $updates, ?int $reported, int $now): array
+    {
         $planned = $issue['kind'] === 'planned';
         $over = $issue['stage'] === 'over';
-        $updates = $shown ? array_map(static fn (array $u): array => ['at' => Take::iso($u['at']), 'stage' => $u['stage'], 'text' => $u['body'], 'edited' => $u['edited_at'] !== null], $this->lookoutIssues->updates($id, false)) : [];
         $promise = $over || $issue['stage'] === 'announced' ? null : ($planned ? $issue['ended_at'] : $issue['promise_at']);
         $kept = (int) $issue['kept'];
         $late = (int) $issue['late'];
+        // All its outages are of sites that are not here: then it began when it was written down.
+        $began = $planned || $facts === null ? $issue['started_at'] : (self::first($facts, 'started_at') ?? $issue['created_at']);
 
         return [
-            'key' => $shown ? $issue['public_key'] : null, 'kind' => $issue['kind'], 'title' => $shown ? $issue['title'] : null, 'stage' => $shown || $over ? $issue['stage'] : null, 'services' => $services,
-            'started_at' => Take::iso($issue['started_at']), 'ended_at' => $over || $planned ? Take::iso($issue['ended_at']) : null, 'promise_at' => $shown ? Take::iso($promise) : null, 'overdue' => $shown && $promise !== null && (int) $promise < $now,
-            'someone_since' => $over ? null : Take::iso($issue['taken_at']), 'told_first' => $this->lookoutReports->first($issue), 'promises' => $shown && $kept + $late > 0 ? ['kept' => $kept, 'late' => $late] : null, 'updates' => $updates,
-            'works_since' => $over ? null : Take::iso($this->lookoutIssues->worksSince($issue)),
+            'key' => $issue['public_key'], 'kind' => $issue['kind'], 'title' => $issue['title'], 'stage' => $issue['stage'], 'services' => $services,
+            'started_at' => Take::iso($began), 'ended_at' => $over || $planned ? Take::iso($issue['ended_at']) : null, 'promise_at' => Take::iso($promise), 'overdue' => $promise !== null && (int) $promise < $now,
+            'someone_since' => $over ? null : Take::iso($facts === null ? $issue['taken_at'] : self::first($facts, 'taken_at')), 'told_first' => $planned ? null : Reports::first($issue, $reported, $facts),
+            'promises' => $kept + $late > 0 ? ['kept' => $kept, 'late' => $late] : null,
+            'updates' => array_map(static fn (array $u): array => ['at' => Take::iso($u['at']), 'stage' => $u['stage'], 'text' => $u['body'], 'edited' => $u['edited_at'] !== null], $updates),
+            'works_since' => $over || $facts === null ? null : Take::iso(Issues::allOver($facts)),
         ];
+    }
+
+    private static function first(array $incidents, string $what): ?int
+    {
+        $all = array_filter(array_column($incidents, $what), static fn (mixed $at): bool => $at !== null);
+
+        return $all === [] ? null : min(array_map(intval(...), $all));
     }
 }

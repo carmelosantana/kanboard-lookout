@@ -90,6 +90,7 @@ class Plugin extends Base
             'title' => t('Uptime page'),
             'about' => t('Shows visitors whether your sites work, what is being done about it and what is planned.'),
             'answer' => fn (array $page, array $request): ?array => (new PublicPage($this->container))->answer($page, $request),
+            'query' => ['/report' => ['about']],
             'ready' => fn (array $page): ?string => $this->container['lookoutShown']->refusal($page),
             'setup' => fn (array $page): string => $this->helper->url->to('LookoutPageController', 'page', ['plugin' => 'Lookout', 'project_id' => $page['project_id'], 'id' => $page['id']]),
             'changed' => fn (array $page, string $what) => $this->container['lookoutShown']->changed($page, $what),

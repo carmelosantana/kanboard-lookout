@@ -320,4 +320,115 @@ class IssuesTest extends LookoutTestCase
         $this->expectException(\JsonRPC\Exception\AccessDeniedException::class);
         $this->does('write', $id, 'fixing', 'Anyone can read this.', null);
     }
+
+    /** Porch's switch, on the side where agents only draft. */
+    private function draftsOnly(): object
+    {
+        $this->container['porchSettings'] = $switch = new class {
+            public string $agents = 'draft';
+
+            public function agents(): string
+            {
+                return $this->agents;
+            }
+        };
+
+        return $switch;
+    }
+
+    private function denied(callable $try, string $why = ''): void
+    {
+        try {
+            $try();
+        } catch (\JsonRPC\Exception\AccessDeniedException) {
+            $this->addToAssertionCount(1);
+
+            return;
+        }
+        $this->fail($why ?: 'It was allowed.');
+    }
+
+    public function testACardMovesThePublicStageOnlyForWhoMayPublish(): void
+    {
+        $this->down('shop.example');
+        $columns = array_map(intval(...), array_column($this->container['columnModel']->getAll($this->project), 'id'));
+        $this->does('setBoard', $this->project, null, [$columns[1] => 'fixing', $columns[2] => 'watching']);
+        $task = $this->container['taskFinderModel']->getById($this->issue()['task_id']);
+        $move = fn (int $column) => $this->container['taskPositionModel']->movePosition($this->project, $task['id'], $column, 1, $task['swimlane_id']);
+        $mia = $this->member($this->project, $this->login('mia'), Role::PROJECT_MEMBER);
+        $move($columns[1]);
+        $this->assertSame('fixing', $this->issue()['stage'], 'nobody outside sees it');
+
+        $this->actAs($this->ana);
+        $this->does('show', 1, true, 'The shop is down');
+        $this->actAs($mia);
+        $move($columns[2]);
+        $this->assertSame(['fixing', []], [$this->issue()['stage'], $this->issue()['updates']]);
+
+        $this->actAs($this->ana);
+        for ($i = 0; $i < 201; ++$i) {
+            $this->container['db']->table('lookout_updates')->insert(['issue_id' => 1, 'at' => 1, 'stage' => 'fixing', 'team' => 0, 'user_id' => 1, 'body' => 'x']);
+        }
+        $move($columns[1]);
+        $move($columns[2]);
+        $this->assertCount(201, $this->issue()['updates'], 'the limit holds here too');
+        $this->draftsOnly();
+        $this->container['lookoutAccess']->via('mcp');
+        $this->denied(fn () => $this->does('setBoard', $this->project, null, [$columns[1] => 'looking']), 'a column can speak to visitors');
+        $this->does('setBoard', $this->project, true);
+    }
+
+    public function testAnAgentsPlanTouchesNoSiteUntilAPersonSavesIt(): void
+    {
+        $switch = $this->draftsOnly();
+        $this->container['lookoutAccess']->via('mcp');
+        $plan = fn (int $long, bool $show = false): array => $this->does('create', $this->project, 'planned', 'Moving', [$this->shop], null, '', null, $show, $this->now, $this->now + $long);
+        $held = fn (): int => (int) $this->monitor($this->shop)['held_until'];
+        $draft = $plan(86400);
+        $this->assertSame([false, 0], [$draft['maintenance'], $held()]);
+        $this->assertFalse($plan(600)['maintenance'], 'a draft is a draft, however short');
+        $switch->agents = 'all';
+        $this->assertSame([false, 0], [$plan(86400, true)['maintenance'], $held()], 'more than an hour is for people');
+        $short = $plan(3600, true);
+        $this->assertSame([true, $this->now + 3600], [$short['maintenance'], $held()]);
+        $this->denied(fn () => $this->does('edit', $short['id'], ['ends_at' => $this->now + 7200]), 'longer');
+        $this->does('edit', $short['id'], ['title' => 'Moving house']);
+
+        $this->container['lookoutAccess']->via('page');
+        $saved = $this->does('edit', $draft['id'], ['title' => 'Moving the shop']);
+        $this->assertSame([true, $this->now + 86400], [$saved['maintenance'], $held()]);
+        $later = $this->does('create', $this->project, 'planned', 'Later', [$this->shop], null, '', null, false, $this->now + 90000, $this->now + 93600)['id'];
+        $this->container['lookoutAccess']->via('mcp');
+        $this->denied(fn () => $this->does('write', $later, 'under_way', 'Now.'), 'starting early makes it longer');
+        $switch->agents = 'draft';
+        foreach (['edit' => [['title' => 'x']], 'write' => ['over', 'x'], 'remove' => []] as $action => $args) {
+            $this->denied(fn () => $this->does($action, $draft['id'], ...$args), $action);
+        }
+    }
+
+    public function testShowingAndWritingDoNotOvertakeEachOther(): void
+    {
+        $this->draftsOnly();
+        $id = $this->does('create', $this->project, 'outage', 'Emails', [], 'looking', 'We are looking.')['id'];
+        $this->container['lookoutAccess']->via('mcp');
+        // The moment a request waits for its turn, somebody else shows the issue.
+        $turns = $this->container['lookoutTurns'];
+        unset($this->container['lookoutTurns']);
+        $this->container['lookoutTurns'] = new class ($turns, fn () => $this->container['db']->table('lookout_issues')->eq('id', $id)->update(['shown' => 1])) {
+            public function __construct(private object $turns, private \Closure $first)
+            {
+            }
+
+            public function take(callable $work): mixed
+            {
+                ($this->first)();
+
+                return $this->turns->take($work);
+            }
+        };
+        foreach (['write' => ['fixing', 'x'], 'edit' => [['title' => 'x']], 'correct' => [1, 'x'], 'remove' => []] as $action => $args) {
+            $this->container['db']->table('lookout_issues')->eq('id', $id)->update(['shown' => 0]);
+            $this->denied(fn () => $this->does($action, $id, ...$args), $action);
+        }
+    }
 }

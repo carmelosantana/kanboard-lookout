@@ -80,6 +80,14 @@ $container['lookoutAsk'] = $container->protect(static function (array $specs) us
 
     return []; // no answer yet
 });
+$container['lookoutIntake'] = static fn (): object => new class {
+    public function hand(): array
+    {
+        usleep(20000);
+
+        return ['status' => 202, 'task' => 0];
+    }
+};
 $n = $task['with'];
 $now = $task['now'];
 $container['db']->table('settings')->count();
@@ -98,6 +106,8 @@ echo json_encode(match ($task['call']) {
 
         return array_values([$id => ['monitor_id' => $id, 'name' => "S$n", 'team' => '', 'about' => '', 'speed' => 1]] + array_column($kept, null, 'monitor_id'));
     }),
+    'most' => Kanboard\Plugin\Lookout\Model\Reports::most(1, 'f', time()),
+    'report' => $container['lookoutReports']->send(['id' => 1, 'project_id' => 1], ['service' => 'other', 'what' => 'x', 'once' => str_pad((string) $n, 22, 'a')], '203.0.113.9')['status'],
     'column' => $container['lookoutIssueActions']->setColumn(1, 1 + $n % 4, 'fixing'),
     'choice' => $container['lookoutSettings']->saveProject(1, [['task', 'email', 'footfall', 'stopped', 'left', 'refused'][$n % 6] => [false, true, false, 7, [7], [7 => 'dns']][$n % 6]]),
 });

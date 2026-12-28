@@ -10,6 +10,18 @@ final class PorchStub
     public array $pages = [];
     public array $forgotten = [];
     public string $agents = 'all';
+    /** What somebody else does in the moment before the page is ours. */
+    public ?\Closure $held = null;
+
+    /** Porch locks the page until the end of the transaction. */
+    public function hold(int $id): ?array
+    {
+        if ($this->held !== null) {
+            ($this->held)();
+        }
+
+        return $this->find($id);
+    }
 
     public function add(int $project, int $id, string $kind = 'uptime'): void
     {

@@ -64,6 +64,14 @@ class RaceTest extends Base
         $this->race('column');
         $saved = json_decode((string) $this->pdo()->query('SELECT settings FROM lookout_projects WHERE project_id = 1')->fetchColumn(), true);
         $this->assertCount(4, $saved['stages'], 'every column kept what was said about it');
+
+        $this->pdo()->exec("INSERT INTO lookout_pages (page_id, project_id, settings) VALUES (1, 1, '{\"reports\":true,\"form\":\"f\"}')");
+        for ($i = 0; $i < 19; ++$i) {
+            $this->pdo()->exec("INSERT INTO lookout_reports (project_id, page_id, secret_hash, at, state) VALUES (1, 1, 'h$i', " . time() . ", 'received')");
+        }
+        $taken = array_count_values($this->race('report', 30));
+        $this->assertSame($this->number('SELECT COUNT(*) FROM lookout_reports'), 19 + ($taken['303'] ?? 0));
+        $this->assertSame((int) $this->race('most', 1)[0], $this->number('SELECT COUNT(*) FROM lookout_reports'));
     }
 
     /** @return list<string> what each process printed */

@@ -36,13 +36,14 @@ final class PublicPage extends Base
         };
     }
 
-    private function html(array $page, array $request, string $template, array $more, string $title = '', array $answer = []): array
+    /** @param ?array $view the small one, for pages that are not kept or about one thing */
+    private function html(array $page, array $request, string $template, array $more, string $title = '', array $answer = [], ?array $view = null): array
     {
-        $view = $this->lookoutPublic->view($page);
+        $about = $view === null ? PublicWords::sentence($view = $this->lookoutPublic->view($page)) : '';
 
         return $answer + [
             'page' => [
-                'title' => $title === '' ? $page['title'] : $title . ' · ' . $page['title'], 'about' => PublicWords::sentence($view), 'css' => [self::STYLES[1]], 'js' => ['plugins/Lookout/Assets/js/public.js'],
+                'title' => $title === '' ? $page['title'] : $title . ' · ' . $page['title'], 'about' => $about, 'css' => [self::STYLES[1]], 'js' => ['plugins/Lookout/Assets/js/public.js'],
                 'feed' => '/feed.atom', 'foot' => 'Watched by Lookout', 'count' => $request['path'], 'body' => $this->render($template, $page, $request, $more, $view),
             ],
             'cache' => self::KEEP,
@@ -51,10 +52,9 @@ final class PublicPage extends Base
 
     private function notice(array $page, array $request, string $key): ?array
     {
-        $view = $this->lookoutPublic->view($page);
-        $notice = array_find([...$view['open'], ...$view['upcoming'], ...$view['past']], static fn (array $n): bool => $n['key'] !== null && $n['key'] === $key);
+        $notice = $this->lookoutPublic->notice($page, $key);
 
-        return $notice === null ? null : $this->html($page, $request, 'notice', ['notice' => $notice], $notice['title']);
+        return $notice === null ? null : $this->html($page, $request, 'notice', ['notice' => $notice], $notice['title'], [], $this->lookoutPublic->small($page));
     }
 
     /** The form holds a word that is used once, so sending it twice is one report. */
@@ -65,7 +65,7 @@ final class PublicPage extends Base
         }
         $about = $request['query']['about'] ?? '';
 
-        return $this->html($page, $request, 'report', ['sent' => $sent + ['service' => $about, 'what' => '', 'email' => '', 'once' => self::secret()], 'wrong' => $wrong, 'status' => $status], 'Report a problem', ['status' => $status, 'private' => true]);
+        return $this->html($page, $request, 'report', ['sent' => $sent + ['service' => $about, 'what' => '', 'email' => '', 'once' => self::secret()], 'wrong' => $wrong, 'status' => $status], 'Report a problem', ['status' => $status, 'private' => true], $this->lookoutPublic->small($page, true));
     }
 
     private function report(array $page, array $request): ?array
@@ -92,7 +92,7 @@ final class PublicPage extends Base
         if ($receipt === null) {
             return null;
         }
-        $answer = $this->html($page, $request, 'receipt', ['receipt' => $receipt, 'link' => rtrim($request['address'], '/') . '/r/' . $secret], 'Your report', ['private' => true]);
+        $answer = $this->html($page, $request, 'receipt', ['receipt' => $receipt, 'link' => rtrim($request['address'], '/') . '/r/' . $secret], 'Your report', ['private' => true], $this->lookoutPublic->small($page));
         $answer['page']['count'] = null; // the address is a secret
 
         return $answer;

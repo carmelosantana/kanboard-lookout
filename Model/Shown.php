@@ -4,6 +4,7 @@ namespace Kanboard\Plugin\Lookout\Model;
 
 use InvalidArgumentException;
 use Kanboard\Core\Base;
+use Throwable;
 
 /** What the project's public pages show, and under which names. The pages themselves are Porch's; without it there are none. */
 final class Shown extends Base
@@ -36,6 +37,14 @@ final class Shown extends Base
         $page = isset($this->container['porchPages']) ? $this->container['porchPages']->find($id) : null;
 
         return $page !== null && $page['kind'] === self::KIND ? $page : null;
+    }
+
+    /** Holds the page until the turn ends, so that nobody publishes it before the change is in. Only inside a turn. */
+    public function hold(mixed $id): void
+    {
+        if (isset($this->container['porchPages']) && is_numeric($id)) {
+            $this->container['porchPages']->hold((int) $id);
+        }
     }
 
     /** The services of a page in their order, each with its monitor. @return list<array> */
@@ -74,8 +83,12 @@ final class Shown extends Base
         return array_replace(self::SETTINGS, array_intersect_key(is_array($saved) ? $saved : [], self::SETTINGS));
     }
 
-    /** Turns the report form on or off. Packet keeps the form, and so the project's other limits on it. */
-    public function takeReports(array $page, bool $on): void
+    /**
+     * Turns the report form on or off. Packet keeps the form, and so the project's other limits on it.
+     *
+     * @param callable(callable(): void): void $commit runs what it gets, if this may still be done
+     */
+    public function takeReports(array $page, bool $on, callable $commit): void
     {
         $settings = $this->settings((int) $page['id']);
         if ($on) {
@@ -85,10 +98,19 @@ final class Shown extends Base
             }
             $project = (int) $page['project_id'];
             $settings['form'] = $this->lookoutIntake->open($project, $page['title'], $this->lookoutLane->place($project), $settings['form']);
-        } elseif ($settings['form'] !== '') {
+        }
+        // Packet has its own transactions, so its form is ready before and closed after. A form nobody shows takes nothing.
+        try {
+            $commit(fn () => $this->keep($page, ['reports' => $on] + $settings));
+        } catch (Throwable $e) {
+            if ($on && !$this->settings((int) $page['id'])['reports']) {
+                $this->lookoutIntake->close($settings['form']);
+            }
+            throw $e;
+        }
+        if (!$on && $settings['form'] !== '') {
             $this->lookoutIntake->close($settings['form']);
         }
-        $this->keep($page, ['reports' => $on] + $settings);
     }
 
     public function keep(array $page, array $settings): void

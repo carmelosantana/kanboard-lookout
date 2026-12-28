@@ -18,17 +18,16 @@ final class PageActions extends Base
     /** @param mixed $changes services (the whole list, in order), reports, or both */
     public function update(mixed $id, mixed $changes): array
     {
-        $page = $this->lookoutAccess->page('draft', $id);
         $changes = is_array($changes) ? array_filter($changes, static fn (mixed $v): bool => $v !== null) : [];
+        $page = $this->lookoutAccess->page('draft', $id);
         if ($changes === [] || array_diff(array_keys($changes), ['services', 'reports']) !== []) {
             throw new InvalidArgumentException('Send services, reports or both.');
         }
-        $services = isset($changes['services']) ? $this->services($page, $changes['services']) : null;
-        if ($services !== null) {
-            $this->change($page, static fn (): array => $services);
+        if (isset($changes['services'])) {
+            $this->change($id, fn (array $page): array => $this->services($page, $changes['services']));
         }
         if (isset($changes['reports'])) {
-            $this->lookoutShown->takeReports($page, (bool) $changes['reports']);
+            $this->lookoutShown->takeReports($page, (bool) $changes['reports'], fn (callable $keep) => $this->held($id, $keep));
         }
 
         return $this->view($page);
@@ -41,7 +40,7 @@ final class PageActions extends Base
         $monitor = Take::whole($monitor, 'monitor_id');
         $changes = is_array($changes) ? array_filter($changes, static fn (mixed $v): bool => $v !== null) : [];
         $place = isset($changes['place']) ? Take::whole($changes['place'], 'place') : null;
-        $this->change($page, function (array $now) use ($page, $monitor, $changes, $place): array {
+        $this->change($id, function (array $page, array $now) use ($monitor, $changes, $place): array {
             $at = array_search($monitor, array_column($now, 'monitor_id'), true);
             $one = ['monitor_id' => $monitor] + array_intersect_key($changes, ['name' => 1, 'group' => 1, 'about' => 1, 'speed' => 1]) + ($at === false ? [] : $now[$at]);
             $others = array_values(array_filter($now, static fn (array $s): bool => $s['monitor_id'] !== $monitor));
@@ -58,7 +57,7 @@ final class PageActions extends Base
     {
         $page = $this->lookoutAccess->page('draft', $id);
         $monitor = Take::whole($monitor, 'monitor_id');
-        $this->change($page, function (array $now) use ($page, $monitor): array {
+        $this->change($id, function (array $page, array $now) use ($monitor): array {
             $others = array_values(array_filter($now, static fn (array $s): bool => $s['monitor_id'] !== $monitor));
 
             return count($others) < count($now) ? $this->services($page, $others) : throw new InvalidArgumentException(e('That is not on the page.'));
@@ -82,12 +81,17 @@ final class PageActions extends Base
     /** Says that a report is about this issue, or with null that it is not. */
     public function link(mixed $id, mixed $issue): array
     {
-        $report = $this->lookoutAccess->report('draft', $id);
-        $target = $issue === null || $issue === '' || (int) $issue === 0 ? null : $this->lookoutAccess->issue('read', $issue);
-        if ($target !== null && ((int) $target['project_id'] !== (int) $report['project_id'] || $target['kind'] !== 'outage')) {
-            throw new InvalidArgumentException(e('Choose an issue of this project.'));
-        }
-        $this->lookoutReports->link($report, $target);
+        [$report, $target] = $this->lookoutTurns->take(function () use ($id, $issue): array {
+            $report = $this->lookoutAccess->report('show', $id); // the sender sees it at once
+            $target = $issue === null || $issue === '' || (int) $issue === 0 ? null : $this->lookoutAccess->issue('read', $issue);
+            if ($target !== null && ((int) $target['project_id'] !== (int) $report['project_id'] || $target['kind'] !== 'outage')) {
+                throw new InvalidArgumentException(e('Choose an issue of this project.'));
+            }
+            $this->lookoutReports->link($report, $target);
+
+            return [$report, $target];
+        });
+        $this->lookoutReports->relate((int) $report['task_id'], (int) ($target['task_id'] ?? 0));
 
         return ['report' => $this->report($this->lookoutReports->find((int) $report['id']))];
     }
@@ -101,17 +105,26 @@ final class PageActions extends Base
         return ['report' => $this->report($this->lookoutReports->find((int) $report['id']))];
     }
 
-    /** @param callable(list<array>): list<array> $work gets the list as view() gives it */
-    private function change(array $page, callable $work): void
+    /** Runs $work with the page as it is now, if it may still be changed. Nobody publishes it before that is done. */
+    private function held(mixed $id, callable $work): void
     {
-        $this->lookoutShown->change($page, function (array $now) use ($page, $work): array {
-            $services = $work(array_map(self::service(...), $now));
+        $this->lookoutTurns->take(function () use ($id, $work): void {
+            $this->lookoutShown->hold($id);
+            $work($this->lookoutAccess->page('draft', $id));
+        });
+    }
+
+    /** @param callable(array, list<array>): list<array> $work gets the page and the list as view() gives it */
+    private function change(mixed $id, callable $work): void
+    {
+        $this->held($id, fn (array $page) => $this->lookoutShown->change($page, function (array $now) use ($page, $work): array {
+            $services = $work($page, array_map(self::service(...), $now));
             if ($services === [] && $page['published_at'] !== null) {
                 throw new InvalidArgumentException(e('Visitors read this page now. Leave at least one site or job, or take the page down first.'));
             }
 
             return $services;
-        });
+        }));
     }
 
     private static function service(array $s): array

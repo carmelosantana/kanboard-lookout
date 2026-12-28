@@ -69,7 +69,7 @@ final class Issues extends Base
     /** Failures until then are part of the work. Nobody's longer maintenance gets shorter. */
     private function hold(array $issue, int $until, int $now): void
     {
-        foreach ($this->monitors((int) $issue['id']) as $monitor) {
+        foreach ((int) $issue['holds'] === 1 ? $this->monitors((int) $issue['id']) : [] as $monitor) {
             if ($until > $now && (int) $monitor['held_until'] < $until) {
                 $this->lookoutMonitors->update($monitor, ['held_until' => $until, 'held_by' => (int) $issue['created_by']]);
                 $this->lookoutEvents->add($monitor, 'held', (string) $until, $now, (int) $issue['created_by']);
@@ -79,7 +79,7 @@ final class Issues extends Base
 
     private function release(array $issue, int $now): void
     {
-        foreach ($this->monitors((int) $issue['id']) as $monitor) {
+        foreach ((int) $issue['holds'] === 1 ? $this->monitors((int) $issue['id']) : [] as $monitor) {
             if ((int) $monitor['held_until'] === (int) $issue['ended_at'] && (int) $monitor['held_until'] > $now) {
                 $this->lookoutMonitors->update($monitor, ['held_until' => null, 'held_by' => null]);
                 $this->lookoutEvents->add($monitor, 'held_end', '', $now);
@@ -89,20 +89,26 @@ final class Issues extends Base
 
     // --- From people -------------------------------------------------------------------------------------------------
 
-    /** @param array{kind: string, title: string, stage: string, started_at: int, ended_at?: ?int} $values @param list<int> $monitors */
+    /** @param array{kind: string, title: string, stage: string, started_at: int, ended_at?: ?int, holds?: int} $values @param list<int> $monitors none: it is about no site in particular */
     public function add(int $project, array $values, array $monitors, int $user, int $now): int
     {
-        $id = $this->insert($project, $values, $now, $user);
+        $id = $this->insert($project, $values + ['everywhere' => (int) ($monitors === [])], $now, $user);
         $this->concern($id, $monitors);
-        if ($values['kind'] === 'outage') {
-            foreach ($monitors as $monitor) {
-                $this->lookoutReports->join($id, $monitor, $now);
-            }
+        if (($values['shown'] ?? 0) === 1) {
+            $this->joined($this->find($id), $now);
         }
         $this->tick($now);
         $this->lookoutShown->refresh($project);
 
         return $id;
+    }
+
+    /** It is on the page now, so the latest reports about its sites belong to it. */
+    public function joined(array $issue, int $now): void
+    {
+        foreach ($issue['kind'] === 'outage' ? $this->monitorIds((int) $issue['id']) : [] as $monitor) {
+            $this->lookoutReports->join((int) $issue['id'], $monitor, $now);
+        }
     }
 
     /** One public update. The promise before it is judged, and the next one starts. */
@@ -133,6 +139,7 @@ final class Issues extends Base
         }
         if ($monitors !== null) {
             $this->concern((int) $issue['id'], $monitors);
+            $values['everywhere'] = (int) ($monitors === []);
         }
         $this->set($issue, $values);
         $issue = $this->find((int) $issue['id']);
@@ -168,15 +175,28 @@ final class Issues extends Base
         }
     }
 
-    /** A card was moved. Only columns a manager gave a stage count, and none of them can end an issue. */
+    /**
+     * A card was moved. Only columns a manager gave a stage count, and none of them can end an issue. Where visitors read
+     * the stage, only somebody who may write to them moves it.
+     */
     public function moved(int $task, int $column, int $now): void
     {
-        $issue = $task > 0 ? $this->db->table(self::TABLE)->eq('task_id', $task)->eq('kind', 'outage')->isNull('ended_at')->findOne() : null;
+        if ($task > 0 && $this->db->table(self::TABLE)->eq('task_id', $task)->exists()) {
+            $this->lookoutTurns->take(fn () => $this->movedNow($task, $column, $now));
+        }
+    }
+
+    private function movedNow(int $task, int $column, int $now): void
+    {
+        $issue = $this->db->table(self::TABLE)->eq('task_id', $task)->eq('kind', 'outage')->isNull('ended_at')->findOne();
         $stage = $issue ? $this->lookoutSettings->project((int) $issue['project_id'])['stages'][$column] ?? null : null;
         if ($stage === null || $stage === $issue['stage'] || !in_array($stage, ['looking', 'fixing', 'watching'], true)) {
             return;
         }
         if ((int) $issue['shown'] === 1) {
+            if (!$this->lookoutAccess->may('show', $issue['project_id']) || !$this->hasRoom($issue)) {
+                return;
+            }
             $this->db->table('lookout_updates')->insert(['issue_id' => $issue['id'], 'at' => $now, 'stage' => $stage, 'team' => 0, 'user_id' => (int) $this->userSession->getId(), 'body' => '']);
         }
         $this->set($issue, ['stage' => $stage]);
@@ -269,11 +289,20 @@ final class Issues extends Base
         return $this->db->table('lookout_updates')->eq('issue_id', $id)->eq('team', (int) $team)->asc('at')->asc('id')->findAll();
     }
 
+    public function hasRoom(array $issue): bool
+    {
+        return $this->db->table('lookout_updates')->eq('issue_id', $issue['id'])->count() < self::UPDATES;
+    }
+
     /** Since when every one of its outages is over, or null. */
     public function worksSince(array $issue): ?int
     {
-        $incidents = $issue['stage'] === 'over' ? [] : $this->incidents((int) $issue['id']);
+        return $issue['stage'] === 'over' ? null : self::allOver($this->incidents((int) $issue['id']));
+    }
 
+    /** When the last of these outages ended, or null while there is one, or none at all. */
+    public static function allOver(array $incidents): ?int
+    {
         return $incidents === [] || array_any($incidents, static fn (array $i): bool => $i['ended_at'] === null) ? null : max(array_map(static fn (array $i): int => (int) $i['ended_at'], $incidents));
     }
 
@@ -296,7 +325,7 @@ final class Issues extends Base
     /** Whether a person has said anything in it that visitors could read. */
     private function isWritten(array $issue): bool
     {
-        return (int) $issue['shown'] === 1 || $issue['title'] !== '';
+        return (int) $issue['shown'] !== 0 || $issue['title'] !== '';
     }
 
     private function insert(int $project, array $values, int $now, int $user): int

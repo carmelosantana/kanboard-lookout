@@ -88,10 +88,12 @@ function create_page_tables(PDO $pdo, string $id, string $end = ''): void
         'lookout_pages' => 'page_id INTEGER NOT NULL PRIMARY KEY, ' . $project . ', settings TEXT NOT NULL' . $owned('project_id', 'projects'),
         'lookout_shown' => "page_id INTEGER NOT NULL, $monitor, public_key CHAR(8) NOT NULL, team VARCHAR(60) NOT NULL DEFAULT '', name VARCHAR(80) NOT NULL, about VARCHAR(160) NOT NULL DEFAULT '',
             speed INTEGER NOT NULL DEFAULT 1, position INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (page_id, monitor_id)" . $owned('monitor_id', 'lookout_monitors'),
-        // `shown` is whether visitors may read it. `task_id` and `taken_by` are ours alone.
+        // `shown` is 1 when visitors may read it and -1 when a person took it off the page. `everywhere` is said by a person: it is
+        // about no site in particular. A list of sites that became empty is not that. `holds` is whether planned work sets
+        // maintenance. `task_id` and `taken_by` are ours alone.
         'lookout_issues' => "id $id, $project, public_key CHAR(8) NOT NULL UNIQUE, kind VARCHAR(8) NOT NULL, title VARCHAR(120) NOT NULL DEFAULT '', stage VARCHAR(10) NOT NULL, shown INTEGER NOT NULL DEFAULT 0,
             started_at INTEGER NOT NULL, ended_at INTEGER NULL, promise_at INTEGER NULL, kept INTEGER NOT NULL DEFAULT 0, late INTEGER NOT NULL DEFAULT 0, taken_by INTEGER NULL, taken_at INTEGER NULL,
-            task_id INTEGER NULL, created_by INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL" . $owned('project_id', 'projects'),
+            task_id INTEGER NULL, everywhere INTEGER NOT NULL DEFAULT 0, holds INTEGER NOT NULL DEFAULT 0, created_by INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL" . $owned('project_id', 'projects'),
         'lookout_issue_monitors' => "$issue, $monitor, PRIMARY KEY (issue_id, monitor_id)" . $owned('issue_id', 'lookout_issues') . $owned('monitor_id', 'lookout_monitors'),
         'lookout_issue_incidents' => $key('incident_id', 'lookout_incidents') . ", $issue, PRIMARY KEY (incident_id)" . $owned('incident_id', 'lookout_incidents') . $owned('issue_id', 'lookout_issues'),
         // `team` 1 is a note only the project reads. It is never on a page.

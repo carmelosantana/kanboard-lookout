@@ -9,7 +9,7 @@
                 <div data-part="control"><input type="checkbox" role="switch" data-slot="switch" id="lk-lane" name="lane" value="1" aria-describedby="lk-lane-desc"<?= $b['lane'] ? ' checked' : '' ?>></div></div>
         </div></section>
         <section data-slot="settings-section" id="lk-stages"><header><h3><?= t('Moving a card') ?></h3></header><div data-part="body">
-            <p class="form-help"><?= t('Moving the card of an outage into a column can say how far it is, for visitors too if they can read the issue. No column can say that it is over: that takes an update from a person.') ?></p>
+            <p class="form-help"><?= t('Moving the card of an outage into a column can say how far it is. If visitors can read the issue, that counts only when a project manager moves the card. No column can say that it is over: that takes an update from a person.') ?></p>
             <?php foreach ($b['columns'] as $c): $id = 'lk-stage-' . $c['column_id'] ?>
                 <div data-slot="setting" data-width="sm"><label for="<?= $id ?>"><?= $e($c['title']) ?></label>
                     <div data-part="control"><select id="<?= $id ?>" name="stage[<?= $c['column_id'] ?>]"><option value=""><?= t('Changes nothing') ?></option><?php foreach ($stages as $key => $label): ?><option value="<?= $key ?>"<?= $key === $c['stage'] ? ' selected' : '' ?>><?= $label ?></option><?php endforeach ?></select></div></div>

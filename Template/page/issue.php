@@ -23,12 +23,13 @@ $next = [15 => t('15 minutes'), 30 => t('30 minutes'), 60 => t('1 hour'), 120 =>
         </div>
     </div>
     <?php if ($i['works_since'] !== null): ?><p class="lk-hint"><?= t('The checks have passed since %s. If it is fixed, write a last update and choose "%s".', $at($i['works_since']), $stages['over']) ?></p><?php endif ?>
+    <?php if ($planned && !$over && !$i['maintenance']): ?><p class="lk-hint"><?= t('An agent planned this. Its sites are watched as usual until a person saves the plan under "%s".', t('Change the title, the sites or the time')) ?></p><?php endif ?>
     <div class="kd-grid kd-g2">
         <article class="kd-card lk-out">
             <header class="kd-ch"><h3><?= $this->lookout->icon('globe') ?> <?= t('On the page') ?></h3>
                 <?php if ($mayShow && $i['shown']): ?><?= $this->lookout->button(t('Take it off the page'), 'IssueController', 'visible', $pid, ['id' => $i['id'], 'on' => 0]) ?><?php endif ?></header>
             <?php if ($pages === []): ?><p class="kd-dim"><?= t('This project has no public page yet. What you write is kept for when it has one.') ?></p>
-            <?php elseif (!$i['shown']): ?><p class="kd-dim"><?= !$planned && !$i['written'] ? t('Visitors see that it does not work, and nothing more.') : t('Visitors can\'t read this.') ?></p><?php endif ?>
+            <?php elseif (!$i['shown']): ?><p class="kd-dim"><?= $incidents !== [] && (int) $row['shown'] === 0 ? t('Visitors see that it does not work, and nothing more.') : t('Visitors can\'t read this.') ?></p><?php endif ?>
             <?php if ($mayWrite): ?>
                 <form method="post" class="lk-compose" action="<?= $this->lookout->to('IssueController', 'write', $pid) ?>"><?= $hidden ?>
                     <?php if (!$i['shown'] && $mayShow): ?><label><?= t('Title') ?><input type="text" name="title" maxlength="120"<?= $i['written'] ? ' value="' . $e($i['title']) . '"' : ' placeholder="' . t('Checkout fails for some people') . '"' ?>></label><?php endif ?>

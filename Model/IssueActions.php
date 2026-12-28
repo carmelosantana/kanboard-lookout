@@ -3,6 +3,7 @@
 namespace Kanboard\Plugin\Lookout\Model;
 
 use InvalidArgumentException;
+use JsonRPC\Exception\AccessDeniedException;
 use Kanboard\Core\Base;
 
 /** Everything a person or an agent can ask for about issues, planned work and the board. The page, the API and the MCP tools all come through here. */
@@ -46,7 +47,10 @@ final class IssueActions extends Base
         $title = Take::line($title, Issues::TITLE, e('Give it a title of up to %d characters.', Issues::TITLE));
         $text = Take::text($text, Issues::TEXT, true);
         $values = ['kind' => $kind, 'title' => $title, 'shown' => (int) (bool) $show, 'stage' => $this->stage($kind, $stage ?? Issues::STAGES[$kind][0], ['over'])];
-        $values += $kind === 'planned' ? $this->window($starts, $ends, $now) : ['started_at' => $starts === null ? $now : min($now, Take::time($starts, 'starts_at'))];
+        $values += $kind === 'planned' ? $this->window($starts, $ends, $now) + ['holds' => 0] : ['started_at' => $starts === null ? $now : min($now, Take::time($starts, 'starts_at'))];
+        if ($kind === 'planned') {
+            $values['holds'] = (int) (!$this->lookoutAccess->isAgent() || ($show && $values['ended_at'] - max($now, $values['started_at']) <= 60 * Access::AGENT_HOLD));
+        }
         $next = $kind === 'planned' ? null : $this->next($next);
         $monitors = $this->ours($project, $monitors);
 
@@ -70,16 +74,17 @@ final class IssueActions extends Base
     /** An update for visitors. They read it at once if the issue is shown, or if $show says to show it. */
     public function write(mixed $id, mixed $stage, mixed $text, mixed $next = null, mixed $show = null, mixed $title = null): array
     {
-        $issue = $this->lookoutAccess->issue($show ? 'show' : 'draft', $id);
-        $stage = $this->stage($issue['kind'], $stage ?? $issue['stage']);
         $text = Take::text($text, Issues::TEXT);
-        $next = $issue['kind'] === 'planned' ? null : $this->next($next);
-        $changes = $this->shown($issue, $show, $title);
-        $this->lookoutTurns->take(function () use ($issue, $stage, $text, $next, $changes): void {
+        $this->lookoutTurns->take(function () use ($id, $stage, $text, $next, $show, $title): void {
+            $issue = $this->lookoutAccess->issue($show ? 'show' : 'draft', $id);
+            $stage = $this->stage($issue['kind'], $stage ?? $issue['stage']);
+            $next = $issue['kind'] === 'planned' ? null : $this->next($next);
+            $changes = $this->shown($issue, $show ? true : null, $title);
             $this->room($issue);
-            if ($changes !== []) {
-                $this->lookoutIssues->set($issue, $changes);
+            if ($stage === 'under_way' && $issue['stage'] === 'announced') {
+                $this->agentMayHold($issue, $this->now(), (int) $issue['ended_at']);
             }
+            $this->change($issue, $changes);
             $this->lookoutIssues->write($this->lookoutIssues->find((int) $issue['id']), $stage, $text, $next, $this->lookoutAccess->userId(), $this->now());
         });
 
@@ -89,11 +94,17 @@ final class IssueActions extends Base
     /** @param mixed $changes any of title, monitor_ids, starts_at and ends_at */
     public function edit(mixed $id, mixed $changes): array
     {
-        $issue = $this->lookoutAccess->issue('draft', $id);
         $changes = is_array($changes) ? array_filter($changes, static fn (mixed $v): bool => $v !== null) : [];
         if ($changes === [] || array_diff(array_keys($changes), ['title', 'monitor_ids', 'starts_at', 'ends_at']) !== []) {
             throw new InvalidArgumentException('Send any of title, monitor_ids, starts_at, ends_at.');
         }
+        $this->lookoutTurns->take(fn () => $this->editNow($this->lookoutAccess->issue('draft', $id), $changes));
+
+        return $this->issue($id);
+    }
+
+    private function editNow(array $issue, array $changes): void
+    {
         $values = isset($changes['title']) ? ['title' => Take::line($changes['title'], Issues::TITLE, e('Give it a title of up to %d characters.', Issues::TITLE))] : [];
         $monitors = isset($changes['monitor_ids']) ? $this->ours((int) $issue['project_id'], $changes['monitor_ids']) : null;
         if (isset($changes['starts_at']) || isset($changes['ends_at'])) {
@@ -102,33 +113,39 @@ final class IssueActions extends Base
             }
             $values += $this->window($changes['starts_at'] ?? (int) $issue['started_at'], $changes['ends_at'] ?? (int) $issue['ended_at'], $this->now(), $issue['stage'] === 'under_way');
         }
-        $this->lookoutTurns->take(function () use ($issue, $values, $monitors): void {
-            if ($issue['kind'] === 'planned') {
-                $this->lookoutIssues->pass($issue, $values, $monitors, $this->now());
-            } else {
-                if ($monitors !== null) {
-                    $this->lookoutIssues->concern((int) $issue['id'], $monitors);
-                }
-                $this->lookoutIssues->set($issue, $values);
+        if ($issue['kind'] === 'planned') {
+            if ($monitors !== null || isset($values['ended_at'])) {
+                $this->agentMayHold($issue, max($this->now(), $values['started_at'] ?? (int) $issue['started_at']), $values['ended_at'] ?? (int) $issue['ended_at']);
             }
-        });
+            if (!$this->lookoutAccess->isAgent() && $issue['stage'] !== 'over') {
+                $values['holds'] = 1; // a person looked at the plan
+            }
+            $this->lookoutIssues->pass($issue, $values, $monitors, $this->now());
 
-        return $this->issue($id);
+            return;
+        }
+        if ($monitors !== null) {
+            $this->lookoutIssues->concern((int) $issue['id'], $monitors);
+            $values['everywhere'] = (int) ($monitors === []);
+        }
+        $this->lookoutIssues->set($issue, $values);
     }
 
     /** Puts right what an update says. Visitors see that it was changed. */
     public function correct(mixed $id, mixed $update, mixed $text): array
     {
-        $issue = $this->lookoutAccess->issue('draft', $id);
         $text = Take::text($text, Issues::TEXT);
-        $row = $this->db->table('lookout_updates')->eq('id', Take::whole($update, 'update_id'))->eq('issue_id', $issue['id'])->eq('team', 0)->findOne();
-        if (!$row) {
-            throw new InvalidArgumentException(e('There is no such update.'));
-        }
-        if ($row['body'] !== $text) {
-            $this->db->table('lookout_updates')->eq('id', $row['id'])->update(['body' => $text, 'edited_at' => $this->now()]);
-            $this->lookoutShown->refresh((int) $issue['project_id']);
-        }
+        $this->lookoutTurns->take(function () use ($id, $update, $text): void {
+            $issue = $this->lookoutAccess->issue('draft', $id);
+            $row = $this->db->table('lookout_updates')->eq('id', Take::whole($update, 'update_id'))->eq('issue_id', $issue['id'])->eq('team', 0)->findOne();
+            if (!$row) {
+                throw new InvalidArgumentException(e('There is no such update.'));
+            }
+            if ($row['body'] !== $text) {
+                $this->db->table('lookout_updates')->eq('id', $row['id'])->update(['body' => $text, 'edited_at' => $this->now()]);
+                $this->lookoutShown->refresh((int) $issue['project_id']);
+            }
+        });
 
         return $this->issue($id);
     }
@@ -155,18 +172,22 @@ final class IssueActions extends Base
 
     public function show(mixed $id, mixed $show, mixed $title = null): array
     {
-        $issue = $this->lookoutAccess->issue('show', $id);
-        $this->lookoutIssues->set($issue, $this->shown($issue, (bool) $show, $title));
+        $this->lookoutTurns->take(function () use ($id, $show, $title): void {
+            $issue = $this->lookoutAccess->issue('show', $id);
+            $this->change($issue, $this->shown($issue, (bool) $show, $title));
+        });
 
         return $this->issue($id);
     }
 
     public function remove(mixed $id): array
     {
-        $issue = $this->lookoutAccess->issue('draft', $id);
-        $this->lookoutIssues->remove($issue);
+        return $this->lookoutTurns->take(function () use ($id): array {
+            $issue = $this->lookoutAccess->issue('draft', $id);
+            $this->lookoutIssues->remove($issue);
 
-        return ['removed' => (int) $issue['id']];
+            return ['removed' => (int) $issue['id']];
+        });
     }
 
     // --- The board ---------------------------------------------------------------------------------------------------
@@ -186,6 +207,7 @@ final class IssueActions extends Base
         $project = $this->lookoutAccess->need('board', $projectId);
         $changes = $lane === null ? [] : ['lane' => (bool) $lane];
         if ($stages !== null) {
+            $this->lookoutAccess->need('show', $project); // a card in such a column speaks to visitors
             $known = array_map(intval(...), array_column($this->columnModel->getAll($project), 'id'));
             $changes['stages'] = [];
             foreach (is_array($stages) ? array_filter($stages, static fn (mixed $s): bool => $s !== null && $s !== '') : throw new InvalidArgumentException('stages maps column ids to stages.') as $column => $stage) {
@@ -219,13 +241,29 @@ final class IssueActions extends Base
     {
         $changes = $title === null || $title === '' ? [] : ['title' => Take::line($title, Issues::TITLE, e('Give it a title of up to %d characters.', Issues::TITLE))];
         if ($show !== null) {
-            $changes['shown'] = (int) (bool) $show;
+            $changes['shown'] = $show ? 1 : -1;
         }
         if ($show && ($changes['title'] ?? $issue['title']) === '') {
             throw new InvalidArgumentException(e('Give it a title first. Visitors read it.'));
         }
 
         return $changes;
+    }
+
+    private function change(array $issue, array $changes): void
+    {
+        $this->lookoutIssues->set($issue, $changes);
+        if (($changes['shown'] ?? 0) === 1 && (int) $issue['shown'] !== 1) {
+            $this->lookoutIssues->joined($issue, $this->now());
+        }
+    }
+
+    /** Planned work that sets maintenance is maintenance, and an agent's ends within the hour. */
+    private function agentMayHold(array $issue, int $from, int $until): void
+    {
+        if ((int) $issue['holds'] === 1 && $until - $from > 60 * Access::AGENT_HOLD && $this->lookoutAccess->isAgent()) {
+            throw new AccessDeniedException();
+        }
     }
 
     private function stage(string $kind, mixed $stage, array $without = []): string
@@ -280,7 +318,7 @@ final class IssueActions extends Base
 
     private function room(array $issue): void
     {
-        if ($this->db->table('lookout_updates')->eq('issue_id', $issue['id'])->count() >= Issues::UPDATES) {
+        if (!$this->lookoutIssues->hasRoom($issue)) {
             throw new InvalidArgumentException(e('This issue has reached its number of updates.'));
         }
     }
@@ -290,7 +328,7 @@ final class IssueActions extends Base
         $late = $i['kind'] === 'planned' ? ($i['stage'] === 'over' ? null : $i['ended_at']) : $i['promise_at'];
 
         return [
-            'id' => (int) $i['id'], 'project_id' => (int) $i['project_id'], 'kind' => $i['kind'], 'title' => $this->lookoutIssues->name($i), 'stage' => $i['stage'], 'shown' => (int) $i['shown'] === 1, 'written' => $i['title'] !== '',
+            'id' => (int) $i['id'], 'project_id' => (int) $i['project_id'], 'kind' => $i['kind'], 'title' => $this->lookoutIssues->name($i), 'stage' => $i['stage'], 'shown' => (int) $i['shown'] === 1, 'written' => $i['title'] !== '', 'maintenance' => (int) $i['holds'] === 1,
             'monitor_ids' => $this->lookoutIssues->monitorIds((int) $i['id']), 'started_at' => Take::iso($i['started_at']), 'ended_at' => Take::iso($i['ended_at']), 'next_update_by' => Take::iso($i['promise_at']),
             'overdue' => $late !== null && (int) $late < $this->now(), 'promises' => ['kept' => (int) $i['kept'], 'late' => (int) $i['late']], 'works_since' => Take::iso($this->lookoutIssues->worksSince($i)),
             'taken_by' => $this->who((int) $i['taken_by']), 'taken_at' => Take::iso($i['taken_at']), 'task_id' => $i['task_id'] === null ? null : (int) $i['task_id'], 'reports' => $this->lookoutReports->count((int) $i['id']),

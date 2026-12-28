@@ -10,8 +10,8 @@ final class Reports extends Base
     public const TABLE = 'lookout_reports';
     public const TEXT = 1000;
     public const REPLY = 1000;
-    /** Reports a page takes in an hour. A board is no use under a thousand cards. */
-    public const HOURLY = 30;
+    /** Reports a page takes in an hour, from here to twice as many. A board is no use under a thousand cards. */
+    private const HOURLY = 20;
     /** A report this long before an outage was about it. */
     private const BEFORE = 3600;
 
@@ -35,23 +35,26 @@ final class Reports extends Base
             return ['status' => 422, 'fields' => $wrong];
         }
         $hash = hash('sha256', $sent['once']);
-        if ($this->db->table(self::TABLE)->eq('secret_hash', $hash)->exists()) {
-            return ['status' => 303];
-        }
-        if ($this->db->table(self::TABLE)->eq('page_id', $page['id'])->gt('at', $now - 3600)->count() >= self::HOURLY) {
-            return ['status' => 429];
-        }
+        $form = $this->lookoutShown->settings((int) $page['id'])['form'];
         $about = $service === null ? 'Something else' : $service['name'];
         $issue = $service === null ? null : $this->openIssue((int) $service['monitor_id']);
-        // Written down before it is handed in, so that a second click finds it.
-        $row = $this->db->table(self::TABLE)->persist([
-            'project_id' => $page['project_id'], 'page_id' => $page['id'], 'monitor_id' => $service['monitor_id'] ?? null, 'about' => $about, 'secret_hash' => $hash,
-            'at' => $now, 'state' => 'received', 'issue_id' => $issue['id'] ?? null,
-        ]);
-        if (!$row) {
-            return ['status' => 303];
+        // Written down before it is handed in, so that a second click finds it and its place in the hour is taken.
+        $row = $this->lookoutTurns->take(function () use ($page, $service, $about, $hash, $now, $issue, $form): int {
+            $all = fn () => $this->db->table(self::TABLE);
+
+            return match (true) {
+                $all()->eq('secret_hash', $hash)->exists() => 0,
+                $all()->eq('page_id', $page['id'])->gt('at', $now - 3600)->count() >= self::most((int) $page['id'], $form, $now) => -1,
+                default => (int) $all()->persist([
+                    'project_id' => $page['project_id'], 'page_id' => $page['id'], 'monitor_id' => $service['monitor_id'] ?? null, 'about' => $about, 'secret_hash' => $hash,
+                    'at' => $now, 'state' => 'received', 'issue_id' => $issue['id'] ?? null,
+                ]),
+            };
+        });
+        if ($row < 1) {
+            return ['status' => $row === 0 ? 303 : 429];
         }
-        $handed = $this->lookoutIntake->hand($this->lookoutShown->settings((int) $page['id'])['form'], ['service' => $about, 'what' => $what, 'email' => $email], $ip);
+        $handed = $this->lookoutIntake->hand($form, ['service' => $about, 'what' => $what, 'email' => $email], $ip);
         if ($handed['status'] !== 202) {
             $this->db->table(self::TABLE)->eq('id', $row)->remove();
 
@@ -68,6 +71,15 @@ final class Reports extends Base
         return ['status' => 303];
     }
 
+    /**
+     * The limit is another one each hour. Whoever fills it up learns that it is full, and not how many reports were there
+     * before. The form's id is a secret of ours.
+     */
+    public static function most(int $page, string $form, int $now): int
+    {
+        return self::HOURLY + hexdec(substr(hash_hmac('sha256', $page . ' ' . intdiv($now, 3600), $form), 0, 8)) % (self::HOURLY + 1);
+    }
+
     /** What the person with the private link sees. @return ?array{at: string, service: string, state: string, notice: ?array, reply: ?string} */
     public function receipt(array $page, string $secret): ?array
     {
@@ -77,9 +89,17 @@ final class Reports extends Base
         }
         $issue = $row['issue_id'] === null ? null : $this->lookoutIssues->find((int) $row['issue_id']);
 
+        $notice = $issue === null ? null : $this->lookoutPublic->notice($page, $issue['public_key']);
+        if ($issue !== null && $notice === null) {
+            // Not on this page, so it goes by what the page does show: the outages of its own sites. What nobody showed and no check saw is said by whoever linked it.
+            $facts = $this->lookoutPublic->facts($page, $issue);
+            $over = $facts === null ? $issue['stage'] === 'over' : $facts !== [] && array_all($facts, static fn (array $i): bool => $i['ended_at'] !== null);
+            $issue['stage'] = $over ? 'over' : 'looking';
+        }
+
         return [
             'at' => Take::iso($row['at']), 'service' => $row['about'], 'state' => $this->state($row, $issue), 'reply' => $row['reply'],
-            'notice' => $issue !== null && (int) $issue['shown'] === 1 ? ['key' => $issue['public_key'], 'title' => $issue['title']] : null,
+            'notice' => $notice === null ? null : ['key' => $notice['key'], 'title' => $notice['title']],
         ];
     }
 
@@ -112,19 +132,19 @@ final class Reports extends Base
      * Whether visitors knew before we did: how many minutes before the checks were sure, or null minutes when the checks
      * never saw it and a person wrote because of them.
      *
+     * @param ?int $at the first report on this page about it
+     * @param ?list<array> $incidents the outages this page knows of, or null when the checks saw nothing at all
      * @return ?array{minutes: ?int}
      */
-    public function first(array $issue): ?array
+    public static function first(array $issue, ?int $at, ?array $incidents): ?array
     {
-        $at = $issue['kind'] === 'outage' ? $this->db->table(self::TABLE)->eq('issue_id', $issue['id'])->asc('at')->findOneColumn('at') : false;
-        if (!$at) {
+        if ($at === null || $incidents === []) {
             return null;
         }
-        $incidents = $this->lookoutIssues->incidents((int) $issue['id']);
-        $seen = $incidents === [] ? (int) $issue['created_at'] : min(array_map(static fn (array $i): int => (int) $i['confirmed_at'], $incidents));
-        $minutes = intdiv($seen - (int) $at, 60);
+        $seen = $incidents === null ? (int) $issue['created_at'] : min(array_map(static fn (array $i): int => (int) $i['confirmed_at'], $incidents));
+        $minutes = intdiv($seen - $at, 60);
 
-        return $minutes < 1 ? null : ['minutes' => $incidents === [] ? null : $minutes];
+        return $minutes < 1 ? null : ['minutes' => $incidents === null ? null : $minutes];
     }
 
     public function find(int $id): ?array
@@ -135,7 +155,6 @@ final class Reports extends Base
     public function link(array $report, ?array $issue): void
     {
         $this->db->table(self::TABLE)->eq('id', $report['id'])->update(['issue_id' => $issue['id'] ?? null, 'state' => 'received']);
-        $this->relate((int) $report['task_id'], (int) ($issue['task_id'] ?? 0));
         $this->lookoutShown->refresh((int) $report['project_id']);
     }
 
@@ -148,11 +167,14 @@ final class Reports extends Base
     {
         $ids = array_column($this->db->table('lookout_issue_monitors')->eq('monitor_id', $monitor)->findAll(), 'issue_id');
 
-        return $ids === [] ? null : ($this->db->table(Issues::TABLE)->in('id', $ids)->eq('kind', 'outage')->neq('stage', 'over')->desc('id')->findOne() ?: null);
+        $open = $ids === [] ? [] : $this->db->table(Issues::TABLE)->in('id', $ids)->eq('kind', 'outage')->neq('stage', 'over')->desc('id')->findAll();
+
+        // Not a draft: the sender would read that we know about it.
+        return array_find($open, fn (array $i): bool => (int) $i['shown'] === 1 || $this->lookoutIssues->incidents((int) $i['id']) !== []);
     }
 
     /** Both cards name each other. */
-    private function relate(int $task, int $other): void
+    public function relate(int $task, int $other): void
     {
         if ($task > 0 && $other > 0 && $task !== $other && $this->taskFinderModel->exists($other)) {
             $this->taskLinkModel->create($task, $other, 1); // "relates to", which every Kanboard has

@@ -144,7 +144,7 @@ step('a visitor sees what works, gets no cookie and can look at each day');
 
 // The page's own domain. Kanboard is not there.
 const domain = php('domain.php');
-assert.equal(domain.domain.state, 'proven', JSON.stringify(domain));
+assert.equal(domain.domain.state, 'works', JSON.stringify(domain));
 const there = await visitor();
 await there.goto(own);
 assert.equal(await there.locator('h1').innerText(), 'Everything works');
@@ -287,8 +287,13 @@ guest.expected = false;
 step('feed, JSON, badge, copy and a wrong link');
 
 // Footfall counted the visits, and no private link.
+for (const page of ['follow', 'report', new URL(story, base).href]) {
+  const counted = guest.waitForResponse(r => new URL(r.url()).pathname.endsWith('/hit') && r.request().method() === 'POST');
+  await guest.goto(new URL(page, home).href);
+  assert.equal((await counted).status(), 204, page);
+}
 const seen = JSON.parse(sql("SELECT DISTINCT path FROM footfall_events ORDER BY path")).map(r => r.path);
-assert.ok(seen.includes('/') && seen.includes('/history') && !seen.some(p => p.startsWith('/r/')), JSON.stringify(seen));
+assert.ok(['/', '/follow', '/history', '/report'].every(p => seen.includes(p)) && seen.some(p => p.startsWith('/n/')) && !seen.some(p => p.startsWith('/r/')), JSON.stringify(seen));
 step('Footfall counted the visits: ' + seen.join(' '));
 
 assert.deepEqual(errors, []);

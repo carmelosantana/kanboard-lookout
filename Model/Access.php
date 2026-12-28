@@ -50,7 +50,8 @@ final class Access extends Base
 
     public function isMcp(): bool
     {
-        return $this->via === self::MCP;
+        // Core's own tools for tasks come through McpServer's page and tell nobody.
+        return $this->via === self::MCP || strcasecmp((string) $this->router->getPlugin(), 'McpServer') === 0;
     }
 
     /** The application token has no user, whatever session is around. */
@@ -111,12 +112,17 @@ final class Access extends Base
         return $incident;
     }
 
-    /** Changing what visitors already see is showing something. */
+    /**
+     * Changing what visitors already see is showing something: an issue on the page or taken off it, planned work that sets
+     * maintenance, and whatever a visitor's report hangs on, because its sender sees how it goes. For a change, call it
+     * inside a turn, so that nobody shows the issue between this look and the change.
+     */
     public function issue(string $action, mixed $id): array
     {
         $id = $this->positive($id);
         $issue = $id === 0 ? null : $this->lookoutIssues->find($id);
-        $this->need($action === 'draft' && (int) ($issue['shown'] ?? 0) === 1 ? 'show' : $action, $issue['project_id'] ?? 0);
+        $public = $action === 'draft' && $issue !== null && ((int) $issue['shown'] !== 0 || (int) $issue['holds'] === 1 || $this->lookoutReports->count($id) > 0);
+        $this->need($public ? 'show' : $action, $issue['project_id'] ?? 0);
 
         return $issue;
     }

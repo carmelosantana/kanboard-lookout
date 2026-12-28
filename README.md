@@ -77,23 +77,27 @@ An issue has two sides:
 | Notes, who is on it, the task, what the checks saw, visitors' reports | Title, where it stands, updates, when the next one comes |
 
 You can open an issue yourself for trouble the checks don't see, and announce planned work. Planned work begins and ends
-by itself and sets maintenance on its sites. An issue somebody wrote about stays open when the checks pass again, until a
+by itself and sets maintenance on its sites. When an agent plans it, it sets maintenance only if it is published and an hour long at
+most. Otherwise its sites are watched as usual until a person saves the plan. An issue somebody wrote about stays open when the checks pass again, until a
 person writes the last update.
 
 Under **Issues → Set up the board** a manager can turn the lane off, or let a column say where an issue stands. A card moved there
-changes the issue. It never publishes a word.
+changes the issue. It never publishes a word. Once visitors can read the issue, only somebody who may write to them moves it
+this way; anyone else just moves the card.
 
 ### A public page
 
 With Porch installed: project menu → **Public pages** → *Make a draft*. Then choose what is on it. Each site and job gets
 a public name, a group and a line about what it is for. Visitors never see the address that is checked, an error, a task,
-a note or a name of your team. An outage nobody wrote about is shown as the bare fact it is.
+a note or a name of your team. An outage nobody has shown yet is there as the bare fact it is, also while you draft. A
+manager can take it off. Times come from the sites on the page: one that isn't there lends it neither a beginning nor an end.
 
 - **The promise.** With each update you can say when the next one comes. The page counts down to it, and says so when it
   is late. The history keeps count of how many came in time.
 - **Reports.** With Packet installed, visitors can report a problem. Each report is a card in the Issues lane, which every
   member of the project can read, and never changes what the page says. The sender gets a private link that shows what
-  came of it. If the report came before the checks were sure, the page thanks them for it. A page takes 30 reports an hour.
+  came of it. If the report came before the checks were sure, the page thanks them for it. A page takes 20 to 40 reports an
+  hour. The limit is another one each hour, so nobody can count the others by running into it.
 - **Following.** `/feed.atom` is a feed, `/status.json` is for programs, `/badge` is a small picture for your own site.
 - **Unknown is unknown.** When Lookout's own checks stop, the page says that it can't tell. It never stays green.
 - **When this server is down**, so is the page. `/copy` is the whole page in one file, without scripts, for a host that
@@ -109,13 +113,13 @@ Footfall where it is installed.
 | Read monitors, history and incidents | Yes | Yes | Yes | Yes |
 | Check now, take an incident, add a note | | Yes | Yes | Yes |
 | Add sites, rename, change the interval | | | Yes | Yes |
-| Maintenance | | | Yes | Up to an hour |
+| Maintenance, also by planned work | | | Yes | Up to an hour |
 | Pause and remove | | | Yes | If the administrator allows it |
 | Mute | | | Yes | Never |
 | Alerts, headers, job addresses | | | Yes, in the page | Never |
 | Take an issue, add a note | | Yes | Yes | Yes |
-| Write a draft | | | Yes | Yes |
-| Write on the public page, choose what is on it | | | Yes | Unless the administrator limits agents to drafts |
+| Write a draft | | | Yes | Yes, unless a visitor's report hangs on it |
+| Write on the public page, choose what is on it, answer and link reports, give a column a stage | | | Yes | Unless the administrator limits agents to drafts |
 
 An agent also needs the project role of the row, like anyone else.
 

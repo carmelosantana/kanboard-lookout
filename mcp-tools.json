@@ -487,7 +487,7 @@
     {
       "name": "lookout_issues",
       "title": "Lookout issue drafts",
-      "description": "Prepare what a Kanboard project says about an outage or planned work in Lookout. draft makes an issue that visitors don't see yet, with a card in the Issues lane; edit changes its title, sites or times; note adds something only the team reads; acknowledge says that somebody is on it. An outage makes its issue by itself, so look with lookout_issue_read first. draft and edit need a project manager, note and acknowledge a member.",
+      "description": "Prepare what a Kanboard project says about an outage or planned work in Lookout. draft makes an issue that visitors don't see yet, with a card in the Issues lane. Planned work you draft leaves its sites watched until a person saves it, and maintenance in the answer says so; edit changes its title, sites or times; note adds something only the team reads; acknowledge says that somebody is on it. An outage makes its issue by itself, so look with lookout_issue_read first. draft and edit need a project manager, note and acknowledge a member.",
       "profiles": [
         "full",
         "admin"
@@ -733,7 +733,7 @@
     {
       "name": "lookout_page",
       "title": "Lookout page setup",
-      "description": "Set up a Lookout uptime page and what feeds it. show puts one monitor on the page or changes its public name, group, note or place, hide takes it off, and reports says whether visitors can report a problem. lane says whether issues get a card in the Issues lane, and column which stage a card gives its issue when it moves there. link ties a report to an issue, answer writes to the person who sent it. Needs a project manager; the page itself, its address and its domains are in porch_pages.",
+      "description": "Set up a Lookout uptime page and what feeds it. show puts one monitor on the page or changes its public name, group, note or place, hide takes it off, and reports says whether visitors can report a problem. lane says whether issues get a card in the Issues lane, and column which stage a card gives its issue when it moves there. link ties a report to an issue, answer writes to the person who sent it, who sees both at once. Needs a project manager; the page itself, its address and its domains are in porch_pages.",
       "profiles": [
         "full",
         "admin"
