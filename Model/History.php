@@ -67,6 +67,7 @@ final class History extends Base
         $this->db->table('lookout_days')->lt('day', $year)->remove();
         $this->db->table(Incidents::TABLE)->notNull('ended_at')->lt('ended_at', $year)->remove();
         $this->db->table(Events::TABLE)->lt('at', $year)->remove();
+        $this->db->table(Reports::TABLE)->lt('at', $year)->remove(); // the card stays
         $this->db->table('lookout_outbox')->notNull('sent_at')->lt('sent_at', $year)->remove();
     }
 

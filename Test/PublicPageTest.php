@@ -674,6 +674,131 @@ class PublicPageTest extends LookoutTestCase
         $this->assertSame(['Paying', 'off'], [array_find($do->page(1)['services'], fn (array $s): bool => $s['monitor_id'] === $this->pay)['name'], $this->intake->state ?: 'off']);
     }
 
+    /** @return array<string, list<?string>> titles by where they are */
+    private function titles(array $view): array
+    {
+        return array_map(static fn (array $all): array => array_column($all, 'title'), array_intersect_key($view, ['open' => 1, 'upcoming' => 1, 'past' => 1]));
+    }
+
+    public function testNothingThatIsNotOnThePagePushesAnythingOffIt(): void
+    {
+        $hidden = $this->site($this->project, 'hidden.example | CANARY hidden');
+        $done = $this->issues('create', $this->project, 'outage', 'Long over', [$this->pay], 'looking', 'x', null, true)['id'];
+        $this->issues('write', $done, 'over', 'Done.');
+        $this->issues('create', $this->project, 'outage', 'Payments are slow', [$this->pay], 'looking', 'x', null, true);
+        $this->issues('create', $this->project, 'outage', 'About everything', [], 'looking', 'x', null, true);
+        $this->issues('create', $this->project, 'planned', 'New cables', [$this->pay], null, 'x', null, true, $this->now + 7200, $this->now + 9000);
+        $this->down('pay.internal.example');
+        $before = [$this->titles($this->sees()), $this->titles($this->container['lookoutPublic']->small($this->page(), true))];
+        $this->assertEqualsCanonicalizing(['Payments are slow', 'About everything', null], $before[0]['open']);
+        $this->assertSame([['New cables'], ['Long over']], [$before[0]['upcoming'], $before[0]['past']]);
+
+        $this->now += 60;
+        $table = $this->container['db']->table(...);
+        for ($i = 0; $i < 110; ++$i) {
+            foreach ([['shown' => 0, 'stage' => 'looking'], ['shown' => 0, 'stage' => 'over', 'ended_at' => $this->now], ['shown' => -1, 'stage' => 'looking'], ['shown' => 1, 'stage' => 'looking'], ['shown' => 1, 'stage' => 'over', 'ended_at' => $this->now]] as $n => $values) {
+                $id = $table('lookout_issues')->persist($values + ['project_id' => $this->project, 'public_key' => sprintf('%04d%04d', $n, $i), 'kind' => 'outage', 'title' => 'CANARY', 'started_at' => $this->now, 'created_at' => $this->now]);
+                $table('lookout_issue_monitors')->insert(['issue_id' => $id, 'monitor_id' => $values['shown'] === 1 ? $hidden : $this->pay]);
+            }
+            $table('lookout_incidents')->insert(['project_id' => $this->project, 'monitor_id' => $hidden, 'started_at' => $this->now, 'confirmed_at' => $this->now, 'ended_at' => $this->now]);
+        }
+        $this->assertSame($before, [$this->titles($this->sees()), $this->titles($this->container['lookoutPublic']->small($this->page(), true))]);
+    }
+
+    public function testWhatIsNotOverStaysHoweverMuchEndedSince(): void
+    {
+        $this->issues('create', $this->project, 'outage', 'Still slow', [$this->pay], 'looking', 'x', null, true);
+        $this->down('pay.internal.example');
+        $this->now += 401 * 86400;
+        for ($i = 0; $i < 110; ++$i) {
+            $id = $this->container['db']->table('lookout_issues')->persist(['project_id' => $this->project, 'public_key' => sprintf('%08d', $i), 'kind' => 'outage', 'title' => 'Short', 'stage' => 'over', 'shown' => 1, 'started_at' => $this->now, 'ended_at' => $this->now, 'created_at' => $this->now]);
+            $this->container['db']->table('lookout_issue_monitors')->insert(['issue_id' => $id, 'monitor_id' => $this->pay]);
+        }
+        $seen = $this->titles($this->sees());
+        $this->assertEqualsCanonicalizing(['Still slow', null], $seen['open']);
+        $this->assertCount(100, $seen['past']);
+    }
+
+    public function testACardThatMovedToAnotherProjectIsNotTouchedAnyMore(): void
+    {
+        $this->allow();
+        $id = $this->issues('create', $this->project, 'outage', 'Payments are slow', [$this->pay], 'looking', 'x', null, true);
+        $card = $id['task_id'];
+        $secret = $this->report(['service' => $this->service('Shop')['key'], 'what' => 'Broken.']);
+        $told = (int) $this->rows('reports')[0]['task_id'];
+        $private = $this->project('Private');
+        $move = fn (int $task) => $this->container['taskProjectMoveModel']->moveToProject($task, $private, $this->container['swimlaneModel']->getFirstActiveSwimlaneId($private), $this->container['columnModel']->getFirstColumnId($private));
+        // As if the news of the move had not come yet.
+        $this->container['db']->table('tasks')->in('id', [$card, $told])->update(['project_id' => $private]);
+        $this->container['taskStatusModel']->close($told);
+        $this->assertSame('received', $this->receipt($secret)['state'], 'what happens to it there is not told here');
+        $this->report(['service' => $this->service('Checkout')['key'], 'what' => 'Paying fails.']);
+        $this->container['lookoutPageActions']->link(1, $id['id']);
+        $this->container['lookoutPageActions']->link(2, $id['id']);
+        $this->assertSame([], $this->container['db']->table('task_has_links')->findAll());
+
+        $this->container['db']->table('tasks')->in('id', [$card, $told])->update(['project_id' => $this->project]);
+        $move($card);
+        $move($told);
+        $this->assertSame([null, null], [$this->rows('issues')[0]['task_id'], $this->rows('reports')[0]['task_id']]);
+        $this->assertNotNull($this->rows('reports')[1]['task_id'], 'the others keep theirs');
+    }
+
+    public function testADraftIsNeverWhatAReportIsAbout(): void
+    {
+        $this->allow();
+        $this->site($this->project, 'hidden.example | CANARY hidden');
+        $this->porch->agents = 'draft';
+        $this->container['lookoutAccess']->via('mcp');
+        $this->down('hidden.example');
+        $this->issues('edit', 1, ['monitor_ids' => [$this->pay]]);
+        $secret = $this->report(['service' => $this->service('Checkout')['key'], 'what' => 'Paying fails.']);
+        $this->assertSame([null, 'received'], [$this->rows('reports')[0]['issue_id'], $this->receipt($secret)['state']]);
+
+        $this->container['lookoutAccess']->via('page');
+        $this->now += 600;
+        $this->down('pay.internal.example');
+        $mine = (int) $this->container['lookoutIssues']->ofIncident(2)['id'];
+        $this->assertSame('linked', $this->receipt($this->report(['service' => $this->service('Checkout')['key'], 'what' => 'Still failing.']))['state'], 'what the page says itself is no secret');
+        $this->issues('show', $mine, false);
+        $this->assertSame('received', $this->receipt($this->report(['service' => $this->service('Checkout')['key'], 'what' => 'And still.']))['state'], 'taken off the page');
+    }
+
+    public function testReportsAreCountedInTheDatabaseAndNotKeptForever(): void
+    {
+        $this->allow();
+        $id = $this->issues('create', $this->project, 'outage', 'Payments are slow', [$this->pay], 'looking', 'x', null, true)['id'];
+        $add = fn (int $at, ?int $issue, int $page = 1, ?int $monitor = null): int => (int) $this->container['db']->table('lookout_reports')->persist(['project_id' => $this->project, 'page_id' => $page, 'monitor_id' => $monitor ?? $this->pay, 'secret_hash' => bin2hex(random_bytes(32)), 'at' => $at, 'state' => 'received', 'issue_id' => $issue]);
+        $hidden = $this->site($this->project, 'hidden.example');
+        $add($this->now - 5000, $id, 2);
+        $add($this->now - 5000, $id, 1, $hidden);
+        $this->assertNull($this->sees()['open'][0]['told_first'], 'told on another page, or about a site that is not here');
+        $add($this->now - 600, $id);
+        $this->assertSame(['minutes' => null], $this->sees()['open'][0]['told_first']);
+        $memory = function (): int {
+            $this->container['db']->getStatementHandler();
+            memory_reset_peak_usage();
+            $from = memory_get_usage();
+            $this->sees();
+
+            return memory_get_peak_usage() - $from;
+        };
+        $memory();
+        $few = $memory();
+        $this->container['db']->startTransaction();
+        for ($i = 0; $i < 3000; ++$i) {
+            $add($this->now, $id);
+        }
+        $this->container['db']->closeTransaction();
+        $this->assertLessThan($few + 200000, $memory());
+
+        $old = $add($this->now - 500 * 86400, null);
+        $this->now += 86400;
+        $this->sweep();
+        $this->assertNull($this->container['lookoutReports']->find($old));
+        $this->assertCount(3003, $this->rows('reports'));
+    }
+
     public function testAskingForNothingCostsNothing(): void
     {
         $this->allow();

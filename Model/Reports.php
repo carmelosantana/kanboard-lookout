@@ -37,10 +37,11 @@ final class Reports extends Base
         $hash = hash('sha256', $sent['once']);
         $form = $this->lookoutShown->settings((int) $page['id'])['form'];
         $about = $service === null ? 'Something else' : $service['name'];
-        $issue = $service === null ? null : $this->openIssue((int) $service['monitor_id']);
         // Written down before it is handed in, so that a second click finds it and its place in the hour is taken.
-        $row = $this->lookoutTurns->take(function () use ($page, $service, $about, $hash, $now, $issue, $form): int {
+        $issue = null;
+        $row = $this->lookoutTurns->take(function () use ($page, $service, $about, $hash, $now, $form, &$issue): int {
             $all = fn () => $this->db->table(self::TABLE);
+            $issue = $service === null ? null : $this->openIssue((int) $service['monitor_id']);
 
             return match (true) {
                 $all()->eq('secret_hash', $hash)->exists() => 0,
@@ -61,11 +62,11 @@ final class Reports extends Base
             return ['status' => $handed['status'] === 429 ? 429 : 503];
         }
         $task = $handed['task'];
-        if ($task > 0) {
+        if ($this->isHome($task, (int) $page['project_id'])) {
             $this->db->table(self::TABLE)->eq('id', $row)->update(['task_id' => $task]);
             $first = trim(strtok($what, "\n"));
             $this->taskModificationModel->update(['id' => $task, 'title' => $about . ': ' . (mb_strlen($first) > 90 ? mb_substr($first, 0, 89) . '…' : $first)], false);
-            $this->relate($task, (int) ($issue['task_id'] ?? 0));
+            $this->relate((int) $page['project_id'], $task, (int) ($issue['task_id'] ?? 0));
         }
 
         return ['status' => 303];
@@ -112,9 +113,13 @@ final class Reports extends Base
         if ($issue !== null) {
             return $issue['stage'] === 'over' ? 'fixed' : 'linked';
         }
-        $task = $row['task_id'] === null ? null : $this->db->table('tasks')->eq('id', $row['task_id'])->findOneColumn('is_active');
+        if ($row['task_id'] === null) {
+            return 'received';
+        }
+        $task = $this->db->table('tasks')->eq('id', $row['task_id'])->columns('project_id', 'is_active')->findOne();
 
-        return $row['task_id'] === null || (int) $task === 1 ? 'received' : 'closed';
+        // What another project does with a card that moved there is not told here.
+        return $task && ((int) $task['is_active'] === 1 || (int) $task['project_id'] !== (int) $row['project_id']) ? 'received' : 'closed';
     }
 
     /** The latest reports about this site belong to its new issue. */
@@ -163,22 +168,31 @@ final class Reports extends Base
         $this->db->table(self::TABLE)->eq('id', $report['id'])->update(['reply' => $reply, 'replied_at' => $now, 'state' => $fixed ? 'fixed' : 'closed']);
     }
 
+    /**
+     * What a new report about this site belongs to, as far as its page says so already: something written, or an outage of
+     * this very site. Anything else is a draft or was taken off the page, and the sender would read that we know about it.
+     */
     private function openIssue(int $monitor): ?array
     {
-        $ids = array_column($this->db->table('lookout_issue_monitors')->eq('monitor_id', $monitor)->findAll(), 'issue_id');
+        $open = fn () => $this->db->table(Issues::TABLE)->eq('kind', 'outage')->neq('stage', 'over')->desc('id');
+        $down = $this->db->table(Incidents::TABLE)->columns('id')->eq('monitor_id', $monitor)->isNull('ended_at');
 
-        $open = $ids === [] ? [] : $this->db->table(Issues::TABLE)->in('id', $ids)->eq('kind', 'outage')->neq('stage', 'over')->desc('id')->findAll();
-
-        // Not a draft: the sender would read that we know about it.
-        return array_find($open, fn (array $i): bool => (int) $i['shown'] === 1 || $this->lookoutIssues->incidents((int) $i['id']) !== []);
+        return $open()->eq('shown', 1)->inSubquery('id', $this->db->table('lookout_issue_monitors')->columns('issue_id')->eq('monitor_id', $monitor))->findOne()
+            ?: ($open()->eq('shown', 0)->inSubquery('id', $this->db->table('lookout_issue_incidents')->columns('issue_id')->inSubquery('incident_id', $down))->findOne() ?: null);
     }
 
-    /** Both cards name each other. */
-    public function relate(int $task, int $other): void
+    /** Both cards name each other, as long as both are in this project. Kanboard shows a linked card's title to whoever sees the link. */
+    public function relate(int $project, int $task, int $other): void
     {
-        if ($task > 0 && $other > 0 && $task !== $other && $this->taskFinderModel->exists($other)) {
+        if ($task !== $other && $this->isHome($task, $project) && $this->isHome($other, $project)) {
             $this->taskLinkModel->create($task, $other, 1); // "relates to", which every Kanboard has
         }
+    }
+
+    /** Whether the card is still there and in this project. */
+    private function isHome(int $task, int $project): bool
+    {
+        return $task > 0 && (int) $this->db->table('tasks')->eq('id', $task)->findOneColumn('project_id') === $project;
     }
 
     private static function clean(mixed $text): string

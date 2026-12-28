@@ -115,7 +115,7 @@ final class IssueActions extends Base
         }
         if ($issue['kind'] === 'planned') {
             if ($monitors !== null || isset($values['ended_at'])) {
-                $this->agentMayHold($issue, max($this->now(), $values['started_at'] ?? (int) $issue['started_at']), $values['ended_at'] ?? (int) $issue['ended_at']);
+                $this->agentMayHold($issue, $issue['stage'] === 'under_way' ? $this->now() : max($this->now(), $values['started_at'] ?? (int) $issue['started_at']), $values['ended_at'] ?? (int) $issue['ended_at']);
             }
             if (!$this->lookoutAccess->isAgent() && $issue['stage'] !== 'over') {
                 $values['holds'] = 1; // a person looked at the plan
@@ -258,7 +258,7 @@ final class IssueActions extends Base
         }
     }
 
-    /** Planned work that sets maintenance is maintenance, and an agent's ends within the hour. */
+    /** Planned work that sets maintenance is maintenance, and an agent's ends within the hour. @param int $from when the sites are held, which is now once the work has begun */
     private function agentMayHold(array $issue, int $from, int $until): void
     {
         if ((int) $issue['holds'] === 1 && $until - $from > 60 * Access::AGENT_HOLD && $this->lookoutAccess->isAgent()) {
@@ -296,6 +296,9 @@ final class IssueActions extends Base
         [$from, $to] = [Take::time($starts, 'starts_at'), Take::time($ends, 'ends_at')];
         if ($to <= $from || $to - $from > self::LONGEST) {
             throw new InvalidArgumentException(e('The end has to be after the start, and within two weeks of it.'));
+        }
+        if ($running && $from > $now) {
+            throw new InvalidArgumentException(e('This work has begun, so its start can\'t be later than now.'));
         }
         if ($to <= $now || $from > $now + self::AHEAD || (!$running && $from < $now - 86400)) {
             throw new InvalidArgumentException(e('Choose a time that is still ahead.'));

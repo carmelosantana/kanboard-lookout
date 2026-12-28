@@ -100,6 +100,10 @@ class Plugin extends Base
             $this->container['lookoutIssues']->moved((int) $event['task_id'], (int) ($event['task']['column_id'] ?? 0), ($this->container['lookoutClock'])());
         });
 
+        $this->dispatcher->addListener(TaskModel::EVENT_MOVE_PROJECT, function (GenericEvent $event): void {
+            $this->container['lookoutLane']->left((int) $event['task_id']);
+        });
+
         // After Harbor's own listener (0), so its kit's stylesheet comes first whatever order the plugins load in.
         $this->dispatcher->addListener('app.bootstrap', $this->loadAssets(...), -10);
     }

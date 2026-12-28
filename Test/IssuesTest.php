@@ -406,6 +406,33 @@ class IssuesTest extends LookoutTestCase
         }
     }
 
+    public function testAnAgentCantStretchWorkThatHasBegun(): void
+    {
+        $this->draftsOnly()->agents = 'all';
+        $held = fn (): int => (int) $this->monitor($this->shop)['held_until'];
+        $end = $this->now + 3600;
+        $id = $this->does('create', $this->project, 'planned', 'Mine', [$this->shop], null, '', null, true, $this->now, $end)['id'];
+        $this->container['lookoutAccess']->via('mcp');
+        $plan = $this->does('create', $this->project, 'planned', 'Moving', [$this->shop], null, '', null, true, $this->now, $end)['id'];
+        $days = 6 * 86400;
+        foreach ([$id, $plan] as $running) {
+            foreach ([['starts_at' => $this->now + $days, 'ends_at' => $this->now + $days + 3600], ['starts_at' => $this->now + 60, 'ends_at' => $this->now + 3660]] as $later) {
+                $this->assertStringContainsString('has begun', $this->refusal('edit', $running, $later));
+            }
+            $this->denied(fn () => $this->does('edit', $running, ['starts_at' => $this->now - 600, 'ends_at' => $this->now + 3601]));
+            $this->assertSame($end, $held());
+        }
+        $this->now += 1800;
+        $this->does('edit', $plan, ['ends_at' => $this->now + 3600]);
+        $this->assertSame($this->now + 3600, $held(), 'within the hour from now is its own to say');
+        $this->container['lookoutAccess']->via('page');
+        $this->assertStringContainsString('has begun', $this->refusal('edit', $plan, ['starts_at' => $this->now + 600]), 'for people too');
+        $this->does('edit', $plan, ['ends_at' => $this->now + $days]);
+        $this->assertSame($this->now + $days, $held());
+        $this->container['lookoutAccess']->via('mcp');
+        $this->denied(fn () => $this->does('edit', $plan, ['monitor_ids' => [$this->shop]]), 'nor may it put sites into somebody\'s longer work');
+    }
+
     public function testShowingAndWritingDoNotOvertakeEachOther(): void
     {
         $this->draftsOnly();

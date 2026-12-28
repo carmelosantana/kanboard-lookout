@@ -3,6 +3,7 @@
 namespace Kanboard\Plugin\Lookout\Model;
 
 use Kanboard\Core\Base;
+use PicoDb\Table;
 
 /**
  * Everything a visitor may know, and nothing else. The page, the feed, the JSON, the badge and the copy are all made from
@@ -14,6 +15,8 @@ final class PublicView extends Base
     public const DAYS = 90;
     /** Notices that are over, on the page and in the history. */
     private const PAST = 100;
+    /** Days until what is over is no longer told. */
+    private const BACK = 400;
 
     public function view(array $page): array
     {
@@ -156,11 +159,35 @@ final class PublicView extends Base
     private function notices(array $page, array $services, int $now, bool $open = false): array
     {
         $keys = $this->keys($services);
-        $query = $this->db->table(Issues::TABLE)->eq('project_id', $page['project_id'])->gt('started_at', $now - 400 * 86400)->desc('started_at')->desc('id')->limit(self::PAST);
-        $notices = [...$this->tell($page, ($open ? $query->neq('stage', 'over') : $query)->findAll(), $keys, $now), ...$this->older((int) $page['project_id'], $keys, $now)];
-        usort($notices, static fn (array $a, array $b): int => $b['started_at'] <=> $a['started_at']);
+        $since = $now - self::BACK * 86400;
+        $issues = fn () => $this->db->table(Issues::TABLE)->eq('project_id', $page['project_id'])->desc('started_at')->desc('id');
+        // Only what this page may tell is asked for. So a draft or another site's trouble takes nobody's place, and what is not over needs none.
+        $shown = function () use ($issues, $keys): Table {
+            $query = $issues()->eq('shown', 1)->beginOr()->eq('everywhere', 1);
 
-        return $notices;
+            return ($keys === [] ? $query : $query->inSubquery('id', $this->db->table('lookout_issue_monitors')->columns('issue_id')->in('monitor_id', array_keys($keys))))->closeOr();
+        };
+        $bare = fn (bool $down): Table => $issues()->eq('shown', 0)->eq('kind', 'outage')
+            ->inSubquery('id', $this->db->table('lookout_issue_incidents')->columns('issue_id')->inSubquery('incident_id', $this->outages($keys, $down)->columns('id')));
+        $found = [...$shown()->neq('stage', 'over')->findAll(), ...($open ? [] : $shown()->eq('stage', 'over')->gt('started_at', $since)->limit(self::PAST)->findAll())];
+        if ($keys !== []) {
+            $found = [...$found, ...$bare(true)->findAll(), ...($open ? [] : $bare(false)->gt('started_at', $since)->limit(self::PAST)->findAll())];
+        }
+        $notices = [...$this->tell($page, array_values(array_column($found, null, 'id')), $keys, $now), ...($keys === [] ? [] : $this->older($keys, $since, $open))];
+        usort($notices, static fn (array $a, array $b): int => $b['started_at'] <=> $a['started_at']);
+        $past = 0;
+
+        return array_values(array_filter($notices, static function (array $n) use (&$past): bool {
+            return $n['stage'] !== 'over' || ++$past <= self::PAST;
+        }));
+    }
+
+    /** Outages of these sites, all of them or those that are not over. */
+    private function outages(array $keys, bool $down): Table
+    {
+        $query = $this->db->table(Incidents::TABLE)->in('monitor_id', array_keys($keys));
+
+        return $down ? $query->isNull('ended_at') : $query;
     }
 
     /**
@@ -178,7 +205,7 @@ final class PublicView extends Base
             return [];
         }
         $of = fn (string $table) => $this->db->table($table)->in('issue_id', $ids);
-        $monitors = $incidents = $updates = $reported = [];
+        $monitors = $incidents = $updates = [];
         foreach ($of('lookout_issue_monitors')->asc('monitor_id')->findAll() as $row) {
             $monitors[$row['issue_id']][] = (int) $row['monitor_id'];
         }
@@ -190,11 +217,8 @@ final class PublicView extends Base
         foreach ($written === [] ? [] : $this->db->table('lookout_updates')->in('issue_id', $written)->eq('team', 0)->asc('at')->asc('id')->findAll() as $row) {
             $updates[$row['issue_id']][] = $row;
         }
-        foreach ($of(Reports::TABLE)->eq('page_id', $page['id'])->desc('at')->findAll() as $row) {
-            if ($row['monitor_id'] === null || isset($keys[(int) $row['monitor_id']])) {
-                $reported[$row['issue_id']] = (int) $row['at'];
-            }
-        }
+        $first = $of(Reports::TABLE)->eq('page_id', $page['id'])->beginOr()->isNull('monitor_id');
+        $reported = array_map(intval(...), array_column(($keys === [] ? $first : $first->in('monitor_id', array_keys($keys)))->closeOr()->select('issue_id, MIN(at) AS first_at')->groupBy('issue_id')->findAll(), 'first_at', 'issue_id'));
 
         $covered = $notices = [];
         foreach ($issues as $issue) {
@@ -223,12 +247,12 @@ final class PublicView extends Base
     }
 
     /** Outages from before Lookout kept issues. @return list<array> */
-    private function older(int $project, array $keys, int $now): array
+    private function older(array $keys, int $since, bool $open): array
     {
-        $incidents = $keys === [] ? [] : $this->db->table(Incidents::TABLE)->eq('project_id', $project)->in('monitor_id', array_keys($keys))->gt('started_at', $now - 400 * 86400)->desc('started_at')->limit(self::PAST)->findAll();
-        $known = $incidents === [] ? [] : array_flip($this->db->table('lookout_issue_incidents')->in('incident_id', array_column($incidents, 'id'))->findAllByColumn('incident_id'));
+        $alone = fn (bool $down): Table => $this->outages($keys, $down)->notInSubquery('id', $this->db->table('lookout_issue_incidents')->columns('incident_id'))->desc('started_at');
+        $found = array_column([...$alone(true)->findAll(), ...($open ? [] : $alone(false)->gt('started_at', $since)->limit(self::PAST)->findAll())], null, 'id');
 
-        return array_map(fn (array $i): array => $this->bare(['kind' => 'outage', 'created_at' => 0], [$i], $keys, null), array_values(array_filter($incidents, static fn (array $i): bool => !isset($known[$i['id']]))));
+        return array_map(fn (array $i): array => $this->bare(['kind' => 'outage', 'created_at' => 0], [$i], $keys, null), array_values($found));
     }
 
     /** An outage that nobody has shown anything about. */

@@ -53,6 +53,15 @@ final class Lane extends Base
         return $task > 0 ? $task : null;
     }
 
+    /** A card went to another project, so it is not ours any more. Whatever had it can get a new one here. */
+    public function left(int $task): void
+    {
+        $project = (int) $this->db->table('tasks')->eq('id', $task)->findOneColumn('project_id');
+        foreach ([Issues::TABLE, Incidents::TABLE, Reports::TABLE] as $table) {
+            $this->db->table($table)->eq('task_id', $task)->neq('project_id', $project)->update(['task_id' => null]);
+        }
+    }
+
     private function saved(int $project, int $id): ?array
     {
         return $id === 0 ? null : ($this->db->table('swimlanes')->eq('id', $id)->eq('project_id', $project)->findOne() ?: null);

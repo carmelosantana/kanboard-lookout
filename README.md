@@ -97,7 +97,9 @@ manager can take it off. Times come from the sites on the page: one that isn't t
 - **Reports.** With Packet installed, visitors can report a problem. Each report is a card in the Issues lane, which every
   member of the project can read, and never changes what the page says. The sender gets a private link that shows what
   came of it. If the report came before the checks were sure, the page thanks them for it. A page takes 20 to 40 reports an
-  hour. The limit is another one each hour, so nobody can count the others by running into it.
+  hour. The limit is another one each hour, so nobody can count the others by running into it. The private link works as
+  long as days are kept (400 unless an administrator changes it); the card stays. A card that is moved to another project
+  is let go, and nothing that happens to it there is told on the page.
 - **Following.** `/feed.atom` is a feed, `/status.json` is for programs, `/badge` is a small picture for your own site.
 - **Unknown is unknown.** When Lookout's own checks stop, the page says that it can't tell. It never stays green.
 - **When this server is down**, so is the page. `/copy` is the whole page in one file, without scripts, for a host that
