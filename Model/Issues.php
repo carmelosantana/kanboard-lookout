@@ -14,7 +14,10 @@ final class Issues extends Base
     public const STAGES = ['outage' => ['looking', 'fixing', 'watching', 'over'], 'planned' => ['announced', 'under_way', 'over']];
     public const TITLE = 120;
     public const TEXT = 2000;
+    /** So many updates, and as many notes. */
     public const UPDATES = 200;
+    /** Cards that move leave the rest for words. */
+    private const CARDS = 150;
     /** Sites that fail this soon after each other are one issue, as long as nobody wrote about it. */
     private const TOGETHER = 300;
 
@@ -194,7 +197,7 @@ final class Issues extends Base
             return;
         }
         if ((int) $issue['shown'] === 1) {
-            if (!$this->lookoutAccess->may('show', $issue['project_id']) || !$this->hasRoom($issue)) {
+            if (!$this->lookoutAccess->may('show', $issue['project_id']) || !$this->hasRoom($issue, false, self::CARDS)) {
                 return;
             }
             $this->db->table('lookout_updates')->insert(['issue_id' => $issue['id'], 'at' => $now, 'stage' => $stage, 'team' => 0, 'user_id' => (int) $this->userSession->getId(), 'body' => '']);
@@ -289,9 +292,9 @@ final class Issues extends Base
         return $this->db->table('lookout_updates')->eq('issue_id', $id)->eq('team', (int) $team)->asc('at')->asc('id')->findAll();
     }
 
-    public function hasRoom(array $issue): bool
+    public function hasRoom(array $issue, bool $team, int $most = self::UPDATES): bool
     {
-        return $this->db->table('lookout_updates')->eq('issue_id', $issue['id'])->count() < self::UPDATES;
+        return $this->db->table('lookout_updates')->eq('issue_id', $issue['id'])->eq('team', (int) $team)->count() < $most;
     }
 
     /** Since when every one of its outages is over, or null. */

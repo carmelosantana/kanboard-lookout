@@ -78,10 +78,10 @@ final class Access extends Base
             && ($agent === 'yes' || !$this->isAgent() || ($agent === 'asked' && $this->lookoutSettings->agentsMayPause()) || ($agent === 'public' && $this->agentsMayPublish()));
     }
 
-    /** One switch for all public pages, in Porch's settings. Without Porch there is no page. */
+    /** One switch for all public pages, in Porch's settings. While Porch is away nobody can ask it, and what is shown now is on the page when it comes back. */
     private function agentsMayPublish(): bool
     {
-        return !isset($this->container['porchSettings']) || $this->container['porchSettings']->agents() === 'all';
+        return isset($this->container['porchSettings']) && $this->container['porchSettings']->agents() === 'all';
     }
 
     /** @return int the project's id */

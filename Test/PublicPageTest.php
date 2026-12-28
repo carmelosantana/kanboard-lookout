@@ -719,6 +719,50 @@ class PublicPageTest extends LookoutTestCase
         $this->assertCount(100, $seen['past']);
     }
 
+    /** An outage with an issue of its own, or in this one, or from before there were any. @return int the issue */
+    private function outage(int $started, ?int $ended, int $monitor, ?int $issue = null, bool $alone = false): int
+    {
+        $table = $this->container['db']->table(...);
+        $incident = (int) $table('lookout_incidents')->persist(['project_id' => $this->project, 'monitor_id' => $monitor, 'started_at' => $started, 'confirmed_at' => $started, 'ended_at' => $ended]);
+        if ($alone) {
+            return 0;
+        }
+        $issue ??= (int) $table('lookout_issues')->persist(['project_id' => $this->project, 'public_key' => substr(bin2hex(random_bytes(4)), 0, 8), 'kind' => 'outage', 'title' => '', 'stage' => $ended === null ? 'looking' : 'over', 'started_at' => $started, 'ended_at' => $ended, 'created_at' => $started]);
+        $table('lookout_issue_incidents')->insert(['incident_id' => $incident, 'issue_id' => $issue]);
+
+        return $issue;
+    }
+
+    public function testWhatIsStillGoingOnTakesNoPlaceInThePast(): void
+    {
+        $hidden = $this->site($this->project, 'hidden.example | CANARY hidden');
+        foreach ([true, false] as $alone) {
+            foreach (['lookout_issue_incidents' => 'issue_id', 'lookout_issues' => 'id', 'lookout_incidents' => 'id'] as $table => $column) {
+                $this->container['db']->table($table)->gt($column, 0)->remove();
+            }
+            $from = $this->now - 90000;
+            for ($i = 0; $i < 101; ++$i) {
+                $this->outage($from + 600 * $i, $from + 600 * $i + 60, $this->pay, null, $alone);
+            }
+            $expected = array_slice(array_reverse(array_map(static fn (int $i): int => $from + 600 * $i, range(0, 100))), 0, 100);
+            $began = fn (): array => array_map(static fn (array $n): int => strtotime($n['started_at']), $this->sees()['past']);
+            $this->assertSame($expected, $began());
+            $issue = $this->outage($this->now - 60, null, $this->pay, null, $alone);
+            if (!$alone) {
+                $this->outage($this->now - 120, $this->now - 90, $this->shop, $issue); // one of its outages is over, it is not
+            }
+            $this->assertSame([1, $expected], [count($this->sees()['open']), $began()], $alone ? 'without issues' : 'with issues');
+        }
+        // A site that is not here made this one begin long ago. Here it is the latest of all.
+        $issue = $this->outage($from - 86400, $this->now - 30, $hidden);
+        $this->outage($this->now - 50, $this->now - 30, $this->pay, $issue);
+        $this->assertSame([$this->now - 50, ...array_slice($expected, 0, 99)], $began());
+        $this->container['db']->table('lookout_issues')->eq('id', $issue)->update(['shown' => 1, 'title' => 'Told']);
+        $this->container['db']->table('lookout_issue_monitors')->insert(['issue_id' => $issue, 'monitor_id' => $this->pay]);
+        $this->assertSame(['Told', $this->now - 50], [$this->sees()['past'][0]['title'], $began()[0]]);
+        $this->assertCount(100, $began());
+    }
+
     public function testACardThatMovedToAnotherProjectIsNotTouchedAnyMore(): void
     {
         $this->allow();

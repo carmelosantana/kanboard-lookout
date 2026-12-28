@@ -378,6 +378,45 @@ class IssuesTest extends LookoutTestCase
         $this->does('setBoard', $this->project, true);
     }
 
+    public function testWithoutPorchNobodyCanSayThatAgentsMayPublish(): void
+    {
+        $this->container['lookoutAccess']->via('mcp');
+        $id = $this->does('create', $this->project, 'outage', 'Emails', [], 'looking', 'We are looking.')['id'];
+        $this->denied(fn () => $this->does('show', $id, true), 'the page would come back with Porch');
+        $this->denied(fn () => $this->does('create', $this->project, 'outage', 'Emails', [], 'looking', 'x', null, true));
+        $this->denied(fn () => $this->does('setBoard', $this->project, true, []));
+        $this->container['lookoutAccess']->via('page');
+        $this->assertTrue($this->does('show', $id, true)['shown'], 'people may');
+        $this->container['lookoutAccess']->via('mcp');
+        foreach (['show' => [$id, false], 'write' => [$id, 'over', 'x'], 'edit' => [$id, ['title' => 'x']], 'remove' => [$id]] as $action => $args) {
+            $this->denied(fn () => $this->does($action, ...$args), $action);
+        }
+    }
+
+    public function testNotesAndCardsLeaveRoomForWhatVisitorsRead(): void
+    {
+        $issue = $this->does('create', $this->project, 'outage', 'Emails', [], 'looking', 'x', null, true);
+        $id = $issue['id'];
+        $fill = function (int $team, int $most) use ($id): void {
+            for ($i = $this->container['db']->table('lookout_updates')->eq('issue_id', $id)->eq('team', $team)->count(); $i < $most; ++$i) {
+                $this->container['db']->table('lookout_updates')->insert(['issue_id' => $id, 'at' => $this->now, 'stage' => 'looking', 'team' => $team, 'body' => 'x']);
+            }
+        };
+        $fill(1, 200);
+        $this->assertStringContainsString('number of notes', $this->refusal('note', $id, 'One more.'));
+        $this->assertSame('fixing', $this->does('write', $id, 'fixing', 'Still room.')['stage']);
+        $fill(0, 150);
+        $columns = array_map(intval(...), array_column($this->container['columnModel']->getAll($this->project), 'id'));
+        $this->does('setBoard', $this->project, true, [$columns[2] => 'watching']);
+        $this->container['taskPositionModel']->movePosition($this->project, $issue['task_id'], $columns[2], 1);
+        $this->assertSame('fixing', $this->issue($id)['stage'], 'the rest is for words');
+        $this->assertSame('watching', $this->does('write', $id, 'watching', 'By hand.')['stage']);
+        $fill(0, 200);
+        $this->assertStringContainsString('number of updates', $this->refusal('write', $id, 'fixing', 'x'));
+        $this->assertSame('over', $this->does('write', $id, 'over', 'It works.')['stage'], 'the end can always be told');
+        $this->assertStringContainsString('number of updates', $this->refusal('write', $id, 'over', 'Again.'), 'once');
+    }
+
     public function testAnAgentsPlanTouchesNoSiteUntilAPersonSavesIt(): void
     {
         $switch = $this->draftsOnly();

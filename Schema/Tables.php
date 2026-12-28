@@ -113,6 +113,7 @@ function page_indexes(): array
     return [
         'lookout_issues_project' => ['lookout_issues', 'project_id, stage'],
         'lookout_issues_task' => ['lookout_issues', 'task_id'],
+        'lookout_issue_incidents_issue' => ['lookout_issue_incidents', 'issue_id'],
         'lookout_updates_issue' => ['lookout_updates', 'issue_id, at'],
         'lookout_reports_project' => ['lookout_reports', 'project_id, id'],
         'lookout_reports_issue' => ['lookout_reports', 'issue_id'],

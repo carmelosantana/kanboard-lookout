@@ -10,6 +10,7 @@ use Kanboard\Plugin\Lookout\Api\Procedures;
 use Kanboard\Plugin\Lookout\Plugin;
 
 require_once __DIR__ . '/LookoutTestCase.php';
+require_once __DIR__ . '/PorchStub.php';
 
 /** The two ways in from outside. What each action allows is in ActionsTest. */
 class ApiTest extends LookoutTestCase
@@ -103,6 +104,7 @@ class ApiTest extends LookoutTestCase
 
     public function testIssuesWorkTheSameThroughTheApiAndMcp(): void
     {
+        $this->container['porchSettings'] = new PorchStub(); // it says whether agents may publish
         $made = $this->call('createLookoutIssue', ['project_id' => $this->project, 'kind' => 'outage', 'title' => 'Emails arrive late', 'text' => 'We are looking.', 'next_minutes' => 30, 'show' => true]);
         $this->assertSame([true, 'We are looking.'], [$made['shown'], $made['updates'][0]['text']]);
         $this->call('addLookoutIssueNote', ['issue_id' => $made['id'], 'text' => 'The queue is full.']);

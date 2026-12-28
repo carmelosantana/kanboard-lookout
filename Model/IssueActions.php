@@ -80,7 +80,9 @@ final class IssueActions extends Base
             $stage = $this->stage($issue['kind'], $stage ?? $issue['stage']);
             $next = $issue['kind'] === 'planned' ? null : $this->next($next);
             $changes = $this->shown($issue, $show ? true : null, $title);
-            $this->room($issue);
+            if ($stage !== 'over' || $issue['stage'] === 'over') { // the end can always be told
+                $this->room($issue, false);
+            }
             if ($stage === 'under_way' && $issue['stage'] === 'announced') {
                 $this->agentMayHold($issue, $this->now(), (int) $issue['ended_at']);
             }
@@ -156,7 +158,7 @@ final class IssueActions extends Base
         $issue = $this->lookoutAccess->issue('note', $id);
         $text = Take::text($text, Issues::TEXT);
         $this->lookoutTurns->take(function () use ($issue, $text): void {
-            $this->room($issue);
+            $this->room($issue, true);
             $this->lookoutIssues->note($issue, $text, $this->lookoutAccess->userId(), $this->now());
         });
 
@@ -319,10 +321,10 @@ final class IssueActions extends Base
         return $ids;
     }
 
-    private function room(array $issue): void
+    private function room(array $issue, bool $team): void
     {
-        if (!$this->lookoutIssues->hasRoom($issue)) {
-            throw new InvalidArgumentException(e('This issue has reached its number of updates.'));
+        if (!$this->lookoutIssues->hasRoom($issue, $team)) {
+            throw new InvalidArgumentException($team ? e('This issue has reached its number of notes.') : e('This issue has reached its number of updates.'));
         }
     }
 

@@ -167,12 +167,13 @@ final class PublicView extends Base
 
             return ($keys === [] ? $query : $query->inSubquery('id', $this->db->table('lookout_issue_monitors')->columns('issue_id')->in('monitor_id', array_keys($keys))))->closeOr();
         };
-        $bare = fn (bool $down): Table => $issues()->eq('shown', 0)->eq('kind', 'outage')
-            ->inSubquery('id', $this->db->table('lookout_issue_incidents')->columns('issue_id')->inSubquery('incident_id', $this->outages($keys, $down)->columns('id')));
-        $found = [...$shown()->neq('stage', 'over')->findAll(), ...($open ? [] : $shown()->eq('stage', 'over')->gt('started_at', $since)->limit(self::PAST)->findAll())];
+        $found = $shown()->neq('stage', 'over')->findAll();
         if ($keys !== []) {
-            $found = [...$found, ...$bare(true)->findAll(), ...($open ? [] : $bare(false)->gt('started_at', $since)->limit(self::PAST)->findAll())];
+            $down = $this->db->table('lookout_issue_incidents')->columns('issue_id')->inSubquery('incident_id', $this->outages($keys, true)->columns('id'));
+            $found = [...$found, ...$issues()->eq('shown', 0)->eq('kind', 'outage')->inSubquery('id', $down)->findAll()];
         }
+        $over = $open ? [] : $this->past((int) $page['project_id'], array_keys($keys), $since);
+        $found = [...$found, ...($over === [] ? [] : $issues()->in('id', $over)->findAll())];
         $notices = [...$this->tell($page, array_values(array_column($found, null, 'id')), $keys, $now), ...($keys === [] ? [] : $this->older($keys, $since, $open))];
         usort($notices, static fn (array $a, array $b): int => $b['started_at'] <=> $a['started_at']);
         $past = 0;
@@ -182,12 +183,37 @@ final class PublicView extends Base
         }));
     }
 
-    /** Outages of these sites, all of them or those that are not over. */
+    /**
+     * The latest issues that are over for this page, by when they began for it: what a person ended, and what nobody showed
+     * once all outages of its sites are over. It counts as written() and bare() do.
+     *
+     * @param list<int> $monitors
+     * @return list<int>
+     */
+    private function past(int $project, array $monitors, int $since): array
+    {
+        $monitors = $monitors === [] ? [0] : $monitors;
+        $in = 'IN (' . implode(', ', array_fill(0, count($monitors), '?')) . ')';
+        $of = 'FROM lookout_issue_incidents l INNER JOIN lookout_incidents i ON i.id = l.incident_id WHERE l.issue_id = s.id';
+        $sql = "SELECT id FROM (
+                SELECT s.id, CASE WHEN s.kind = 'planned' OR NOT EXISTS (SELECT 1 FROM lookout_issue_incidents a WHERE a.issue_id = s.id) THEN s.started_at
+                    ELSE COALESCE((SELECT MIN(i.started_at) $of AND i.monitor_id $in), s.created_at) END AS began
+                FROM lookout_issues s
+                WHERE s.project_id = ? AND (
+                    (s.shown = 1 AND s.stage = 'over' AND (s.everywhere = 1 OR EXISTS (SELECT 1 FROM lookout_issue_monitors m WHERE m.issue_id = s.id AND m.monitor_id $in)))
+                    OR (s.shown = 0 AND s.kind = 'outage' AND EXISTS (SELECT 1 $of AND i.monitor_id $in) AND NOT EXISTS (SELECT 1 $of AND i.ended_at IS NULL AND i.monitor_id $in))
+                )
+            ) told WHERE began > $since ORDER BY began DESC, id DESC LIMIT " . self::PAST; // a bound number would be text, and SQLite sorts every text after a number
+
+        return array_map(intval(...), $this->db->execute($sql, [...$monitors, $project, ...$monitors, ...$monitors, ...$monitors])->fetchAll(\PDO::FETCH_COLUMN));
+    }
+
+    /** Outages of these sites that are not over, or those that are. */
     private function outages(array $keys, bool $down): Table
     {
         $query = $this->db->table(Incidents::TABLE)->in('monitor_id', array_keys($keys));
 
-        return $down ? $query->isNull('ended_at') : $query;
+        return $down ? $query->isNull('ended_at') : $query->notNull('ended_at');
     }
 
     /**

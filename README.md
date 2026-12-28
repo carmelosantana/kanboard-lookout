@@ -168,7 +168,8 @@ With McpServer 0.8.0 or later. Older versions hide these tools.
 | `lookout_issue_removal` | `remove` |
 
 - What `lookout_publish` does is public at once, so it wants the issue's id a second time. A new issue is always a draft.
-  An administrator can keep agents from publishing under **Settings → Public pages**.
+  An administrator can keep agents from publishing under **Settings → Public pages**. While Porch isn't there to ask, they
+  can only draft.
 
 - `changes` returns a cursor. Keep it and ask again after `retry_after` seconds.
 - Nothing from a watched page is stored or returned, so a page can't talk to your agent through Lookout. Names and
