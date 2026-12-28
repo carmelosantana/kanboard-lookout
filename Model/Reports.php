@@ -38,8 +38,7 @@ final class Reports extends Base
         $form = $this->lookoutShown->settings((int) $page['id'])['form'];
         $about = $service === null ? 'Something else' : $service['name'];
         // Written down before it is handed in, so that a second click finds it and its place in the hour is taken.
-        $issue = null;
-        $row = $this->lookoutTurns->take(function () use ($page, $service, $about, $hash, $now, $form, &$issue): int {
+        $row = $this->lookoutTurns->take(function () use ($page, $service, $about, $hash, $now, $form): int {
             $all = fn () => $this->db->table(self::TABLE);
             $issue = $service === null ? null : $this->openIssue((int) $service['monitor_id']);
 
@@ -62,12 +61,12 @@ final class Reports extends Base
             return ['status' => $handed['status'] === 429 ? 429 : 503];
         }
         $task = $handed['task'];
-        if ($this->isHome($task, (int) $page['project_id'])) {
+        $this->lookoutLane->held($task, (int) $page['project_id'], function () use ($row, $task, $what, $about): void {
             $this->db->table(self::TABLE)->eq('id', $row)->update(['task_id' => $task]);
             $first = trim(strtok($what, "\n"));
             $this->taskModificationModel->update(['id' => $task, 'title' => $about . ': ' . (mb_strlen($first) > 90 ? mb_substr($first, 0, 89) . '…' : $first)], false);
-            $this->point((int) $page['project_id'], $task, $issue);
-        }
+            $this->point($row);
+        });
 
         return ['status' => 303];
     }
@@ -185,22 +184,24 @@ final class Reports extends Base
      * The card of a report ends with the way to its issue. Kanboard's own links between cards are no use here: they show
      * the other card's title, project and column to people who may not open it, also after it went to another project.
      */
-    public function point(int $project, int $task, ?array $issue): void
+    public function point(int $id): void
     {
-        if (!$this->isHome($task, $project)) {
+        $report = $this->find($id);
+        $task = (int) ($report['task_id'] ?? 0);
+        $this->lookoutLane->held($task, (int) ($report['project_id'] ?? 0), fn () => $this->pointNow($this->find($id), $task)); // read again: somebody may have linked it to another one
+    }
+
+    private function pointNow(?array $report, int $task): void
+    {
+        if ((int) ($report['task_id'] ?? 0) !== $task) {
             return;
         }
+        $issue = $report['issue_id'] === null ? null : $this->lookoutIssues->find((int) $report['issue_id']);
         $text = (string) $this->db->table('tasks')->eq('id', $task)->findOneColumn('description');
         $new = preg_replace('/\n\n\[' . preg_quote(e('Open the issue'), '/') . '\]\([^()\s]*\)\z/', '', $text) . ($issue === null ? '' : "\n\n" . $this->lookoutLane->link($issue));
         if ($new !== $text) {
             $this->taskModificationModel->update(['id' => $task, 'description' => $new], false);
         }
-    }
-
-    /** Whether the card is still there and in this project. */
-    private function isHome(int $task, int $project): bool
-    {
-        return $task > 0 && (int) $this->db->table('tasks')->eq('id', $task)->findOneColumn('project_id') === $project;
     }
 
     private static function clean(mixed $text): string

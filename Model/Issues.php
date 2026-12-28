@@ -33,7 +33,7 @@ final class Issues extends Base
             return;
         }
         $issue = $this->db->table(self::TABLE)->eq('project_id', $monitor['project_id'])->eq('kind', 'outage')->eq('shown', 0)->eq('title', '')->isNull('ended_at')->gte('started_at', $started - self::TOGETHER)->desc('id')->findOne();
-        $id = $issue ? (int) $issue['id'] : $this->insert((int) $monitor['project_id'], ['kind' => 'outage', 'stage' => 'looking', 'started_at' => $started], $at, 0);
+        $id = $issue ? (int) $issue['id'] : $this->insert((int) $monitor['project_id'], ['kind' => 'outage', 'seen' => 1, 'stage' => 'looking', 'started_at' => $started], $at, 0);
         $this->concern($id, [...($issue ? $this->monitorIds($id) : []), (int) $monitor['id']]);
         $this->db->table('lookout_issue_incidents')->insert(['incident_id' => $incident, 'issue_id' => $id]);
         $this->lookoutReports->join($id, (int) $monitor['id'], $at);
@@ -209,6 +209,7 @@ final class Issues extends Base
     public function set(array $issue, array $values): void
     {
         if ($values !== []) {
+            $values += ($values['shown'] ?? 0) === 1 && $issue['shown_at'] === null ? ['shown_at' => ($this->lookoutClock)()] : [];
             $this->db->table(self::TABLE)->eq('id', $issue['id'])->update($values);
         }
         $this->lookoutShown->refresh((int) $issue['project_id']);
@@ -337,7 +338,7 @@ final class Issues extends Base
             $key = self::key();
         } while ($this->db->table(self::TABLE)->eq('public_key', $key)->exists());
 
-        return (int) $this->db->table(self::TABLE)->persist($values + ['project_id' => $project, 'public_key' => $key, 'created_by' => $user, 'created_at' => $now]);
+        return (int) $this->db->table(self::TABLE)->persist($values + (($values['shown'] ?? 0) === 1 ? ['shown_at' => $now] : []) + ['project_id' => $project, 'public_key' => $key, 'created_by' => $user, 'created_at' => $now]);
     }
 
     /** Eight letters and digits that can't be mistaken for each other. It names a thing in public without counting anything. */

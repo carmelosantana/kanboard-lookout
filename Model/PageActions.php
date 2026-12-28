@@ -81,7 +81,7 @@ final class PageActions extends Base
     /** Says that a report is about this issue, or with null that it is not. */
     public function link(mixed $id, mixed $issue): array
     {
-        [$report, $target] = $this->lookoutTurns->take(function () use ($id, $issue): array {
+        $report = $this->lookoutTurns->take(function () use ($id, $issue): array {
             $report = $this->lookoutAccess->report('show', $id); // the sender sees it at once
             $target = $issue === null || $issue === '' || (int) $issue === 0 ? null : $this->lookoutAccess->issue('read', $issue);
             if ($target !== null && ((int) $target['project_id'] !== (int) $report['project_id'] || $target['kind'] !== 'outage')) {
@@ -89,9 +89,9 @@ final class PageActions extends Base
             }
             $this->lookoutReports->link($report, $target);
 
-            return [$report, $target];
+            return $report;
         });
-        $this->lookoutReports->point((int) $report['project_id'], (int) $report['task_id'], $target);
+        $this->lookoutReports->point((int) $report['id']);
 
         return ['report' => $this->report($this->lookoutReports->find((int) $report['id']))];
     }

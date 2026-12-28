@@ -65,7 +65,10 @@ final class History extends Base
         $this->db->table('lookout_checks')->lt('at', $now - $settings->limit('keep_checks') * 86400)->remove();
         $this->db->table('lookout_hours')->lt('hour', $now - $settings->limit('keep_hours') * 86400)->remove();
         $this->db->table('lookout_days')->lt('day', $year)->remove();
-        $this->db->table(Incidents::TABLE)->notNull('ended_at')->lt('ended_at', $year)->remove();
+        // What a person wrote about stays, and so do the outages that say when it was.
+        $written = $this->db->table(Issues::TABLE)->columns('id')->beginOr()->neq('shown', 0)->neq('title', '')->closeOr();
+        $this->db->table(Incidents::TABLE)->notNull('ended_at')->lt('ended_at', $year)
+            ->notInSubquery('id', $this->db->table('lookout_issue_incidents')->columns('incident_id')->inSubquery('issue_id', $written))->remove();
         $this->db->table(Events::TABLE)->lt('at', $year)->remove();
         $this->db->table(Reports::TABLE)->lt('at', $year)->remove(); // the card stays
         $this->db->table('lookout_outbox')->notNull('sent_at')->lt('sent_at', $year)->remove();

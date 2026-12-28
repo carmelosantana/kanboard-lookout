@@ -13,7 +13,7 @@ $channels = ['task' => [t('Tasks on boards'), t('Alerts as tasks, in every proje
 $limitWords = [
     'per_project' => [t('Monitors in a project'), t('Sites and jobs together.')], 'per_server' => [t('Monitors on this server'), t('Over all projects.')],
     'per_minute' => [t('Checks a minute'), t('When more are due, each project gets its turn and the rest wait for the next run.')], 'alerts_hour' => [t('Messages an hour'), t('For each project and channel. The rest go out together in one message.')],
-    'keep_checks' => [t('Keep every check'), t('In days.')], 'keep_hours' => [t('Keep hourly figures'), t('In days.')], 'keep_days' => [t('Keep daily figures'), t('In days. Ended incidents are kept as long.')],
+    'keep_checks' => [t('Keep every check'), t('In days.')], 'keep_hours' => [t('Keep hourly figures'), t('In days.')], 'keep_days' => [t('Keep daily figures'), t('In days. Ended incidents are kept as long, and those of an issue somebody wrote about stay.')],
 ];
 $toggle = function (string $name, array $words, bool $on, int $since = 0): void { ?>
     <div data-slot="setting" data-kind="toggle">

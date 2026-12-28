@@ -3,6 +3,7 @@
 namespace Kanboard\Plugin\Lookout\Model;
 
 use Kanboard\Core\Base;
+use Kanboard\Model\CommentModel;
 
 /** The swimlane with a card for every issue. It is made when the first card comes, and it may be renamed or closed. */
 final class Lane extends Base
@@ -57,6 +58,35 @@ final class Lane extends Base
     public function link(array $issue): string
     {
         return '[' . e('Open the issue') . '](' . $this->helper->url->to('LookoutController', 'issue', ['plugin' => 'Lookout', 'project_id' => $issue['project_id'], 'id' => $issue['id']], '', true) . ')';
+    }
+
+    /**
+     * Runs $work while the card is in this project and stays there: whoever moves it waits until this is done. Nothing is
+     * written on a card, and none is remembered, but in here. Not for use inside another turn, which may have looked
+     * before the card was held.
+     *
+     * @template T @param callable(): T $work @return ?T null when the card is not here
+     */
+    public function held(int $task, int $project, callable $work): mixed
+    {
+        return $task < 1 ? null : $this->lookoutTurns->take(function () use ($task, $project, $work): mixed {
+            $this->db->execute('UPDATE tasks SET project_id = project_id WHERE id = ?', [$task]);
+
+            return (int) $this->db->table('tasks')->eq('id', $task)->findOneColumn('project_id') === $project ? $work() : null;
+        });
+    }
+
+    /** A comment by nobody, as core's own model makes it. Only its news waits until the card is free again, because it may send mail. @return ?bool null when the card is not here */
+    public function say(int $task, int $project, string $text): ?bool
+    {
+        $now = time();
+        $id = $this->held($task, $project, fn (): int => (int) $this->db->table(CommentModel::TABLE)->persist(['task_id' => $task, 'user_id' => 0, 'comment' => $text, 'reference' => '', 'date_creation' => $now, 'date_modification' => $now]));
+        if ($id === null || $id === 0) {
+            return $id === null ? null : false;
+        }
+        $this->queueManager->push($this->commentEventJob->withParams($id, CommentModel::EVENT_CREATE));
+
+        return true;
     }
 
     /** A card went to another project, so it is not ours any more. Whatever had it can get a new one here. */

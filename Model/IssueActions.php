@@ -65,7 +65,7 @@ final class IssueActions extends Base
         });
         $task = $this->lookoutLane->card($this->lookoutIssues->find($id));
         if ($task !== null) {
-            $this->lookoutIssues->set($this->lookoutIssues->find($id), ['task_id' => $task]);
+            $this->lookoutLane->held($task, $project, fn () => $this->lookoutIssues->set($this->lookoutIssues->find($id), ['task_id' => $task]));
         }
 
         return $this->issue($id);

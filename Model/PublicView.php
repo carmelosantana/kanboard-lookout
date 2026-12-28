@@ -52,12 +52,10 @@ final class PublicView extends Base
         return $issue ? $this->tell($page, [$issue], $this->keys($this->lookoutShown->services($page)), ($this->lookoutClock)())[0] ?? null : null;
     }
 
-    /** The outages of an issue that this page knows of, or null when the checks saw none at all. @return ?list<array> */
+    /** The outages of an issue that this page knows of, or null when a person made it and the checks saw nothing. @return ?list<array> */
     public function facts(array $page, array $issue): ?array
     {
-        $all = $this->lookoutIssues->incidents((int) $issue['id']);
-
-        return $all === [] ? null : $this->ours($all, $this->keys($this->lookoutShown->services($page)));
+        return (int) $issue['seen'] !== 1 ? null : $this->ours($this->lookoutIssues->incidents((int) $issue['id']), $this->keys($this->lookoutShown->services($page)));
     }
 
     private function frame(array $page, array $services, callable $each, int $now): array
@@ -195,9 +193,10 @@ final class PublicView extends Base
         $monitors = $monitors === [] ? [0] : $monitors;
         $in = 'IN (' . implode(', ', array_fill(0, count($monitors), '?')) . ')';
         $of = 'FROM lookout_issue_incidents l INNER JOIN lookout_incidents i ON i.id = l.incident_id WHERE l.issue_id = s.id';
+        $told = 'SELECT MIN(u.at) FROM lookout_updates u WHERE u.issue_id = s.id AND u.team = 0 AND u.at < s.shown_at';
         $sql = "SELECT id FROM (
-                SELECT s.id, CASE WHEN s.kind = 'planned' OR NOT EXISTS (SELECT 1 FROM lookout_issue_incidents a WHERE a.issue_id = s.id) THEN s.started_at
-                    ELSE COALESCE((SELECT MIN(i.started_at) $of AND i.monitor_id $in), s.created_at) END AS began
+                SELECT s.id, CASE WHEN s.seen = 0 THEN s.started_at
+                    ELSE COALESCE((SELECT MIN(i.started_at) $of AND i.monitor_id $in), ($told), s.shown_at) END AS began
                 FROM lookout_issues s
                 WHERE s.project_id = ? AND (
                     (s.shown = 1 AND s.stage = 'over' AND (s.everywhere = 1 OR EXISTS (SELECT 1 FROM lookout_issue_monitors m WHERE m.issue_id = s.id AND m.monitor_id $in)))
@@ -218,7 +217,8 @@ final class PublicView extends Base
 
     /**
      * An issue belongs to the team and may be about more than this page shows. So its times come from the outages of this
-     * page's own sites, and a site that is not here lends it neither a beginning nor an end.
+     * page's own sites, and a site that is not here lends it neither a beginning nor an end. What the checks made says so
+     * itself, because its outages go when a site is removed.
      *
      * @param list<array> $issues
      * @param array<int, string> $keys
@@ -250,7 +250,7 @@ final class PublicView extends Base
         foreach ($issues as $issue) {
             $id = $issue['id'];
             $all = $monitors[$id] ?? [];
-            $facts = isset($incidents[$id]) ? $this->ours($incidents[$id], $keys) : null;
+            $facts = (int) $issue['seen'] === 1 ? $this->ours($incidents[$id] ?? [], $keys) : null;
             if ((int) $issue['shown'] !== 1) {
                 // A draft, or planned work nobody showed, or something a person took off the page.
                 if ((int) $issue['shown'] === 0 && $issue['kind'] === 'outage' && ($facts ?? []) !== []) {
@@ -294,7 +294,7 @@ final class PublicView extends Base
         ];
     }
 
-    /** @param ?list<array> $facts null: the checks saw nothing */
+    /** @param ?list<array> $facts null: a person made it, and the checks saw nothing */
     private function written(array $issue, ?array $facts, array $services, array $updates, ?int $reported, int $now): array
     {
         $planned = $issue['kind'] === 'planned';
@@ -302,12 +302,16 @@ final class PublicView extends Base
         $promise = $over || $issue['stage'] === 'announced' ? null : ($planned ? $issue['ended_at'] : $issue['promise_at']);
         $kept = (int) $issue['kept'];
         $late = (int) $issue['late'];
-        // All its outages are of sites that are not here: then it began when it was written down.
-        $began = $planned || $facts === null ? $issue['started_at'] : (self::first($facts, 'started_at') ?? $issue['created_at']);
+        // None of its outages is of a site that is here: then all this page can say is when somebody told it.
+        $told = min((int) $issue['shown_at'], (int) ($updates[0]['at'] ?? $issue['shown_at']));
+        $began = $facts === null ? $issue['started_at'] : (self::first($facts, 'started_at') ?? $told);
+        // A person ends it with an update. Without one it ended with the last of its outages, which may be another site's.
+        $said = $facts === null || array_any($updates, static fn (array $u): bool => $u['stage'] === 'over' && (int) $u['at'] === (int) $issue['ended_at']);
+        $ended = $said ? $issue['ended_at'] : (Issues::allOver($facts) ?? $told);
 
         return [
             'key' => $issue['public_key'], 'kind' => $issue['kind'], 'title' => $issue['title'], 'stage' => $issue['stage'], 'services' => $services,
-            'started_at' => Take::iso($began), 'ended_at' => $over || $planned ? Take::iso($issue['ended_at']) : null, 'promise_at' => Take::iso($promise), 'overdue' => $promise !== null && (int) $promise < $now,
+            'started_at' => Take::iso($began), 'ended_at' => $over || $planned ? Take::iso($ended) : null, 'promise_at' => Take::iso($promise), 'overdue' => $promise !== null && (int) $promise < $now,
             'someone_since' => $over ? null : Take::iso($facts === null ? $issue['taken_at'] : self::first($facts, 'taken_at')), 'told_first' => $planned ? null : Reports::first($issue, $reported, $facts),
             'promises' => $kept + $late > 0 ? ['kept' => $kept, 'late' => $late] : null,
             'updates' => array_map(static fn (array $u): array => ['at' => Take::iso($u['at']), 'stage' => $u['stage'], 'text' => $u['body'], 'edited' => $u['edited_at'] !== null], $updates),

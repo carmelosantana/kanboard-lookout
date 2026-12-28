@@ -4,7 +4,9 @@ namespace Kanboard\Plugin\Lookout\Test;
 
 use InvalidArgumentException;
 use Kanboard\Core\Security\Role;
+use Kanboard\Model\TaskModel;
 use Kanboard\Plugin\Lookout\Model\PublicWords;
+use Kanboard\Plugin\Lookout\Model\Take;
 use Kanboard\Plugin\Lookout\Net\Intake;
 
 require_once __DIR__ . '/LookoutTestCase.php';
@@ -748,7 +750,7 @@ class PublicPageTest extends LookoutTestCase
         if ($alone) {
             return 0;
         }
-        $issue ??= (int) $table('lookout_issues')->persist(['project_id' => $this->project, 'public_key' => substr(bin2hex(random_bytes(4)), 0, 8), 'kind' => 'outage', 'title' => '', 'stage' => $ended === null ? 'looking' : 'over', 'started_at' => $started, 'ended_at' => $ended, 'created_at' => $started]);
+        $issue ??= (int) $table('lookout_issues')->persist(['project_id' => $this->project, 'public_key' => substr(bin2hex(random_bytes(4)), 0, 8), 'kind' => 'outage', 'seen' => 1, 'title' => '', 'stage' => $ended === null ? 'looking' : 'over', 'started_at' => $started, 'ended_at' => $ended, 'created_at' => $started]);
         $table('lookout_issue_incidents')->insert(['incident_id' => $incident, 'issue_id' => $issue]);
 
         return $issue;
@@ -807,6 +809,88 @@ class PublicPageTest extends LookoutTestCase
         $move($told);
         $this->assertSame([null, null], [$this->rows('issues')[0]['task_id'], $this->rows('reports')[0]['task_id']]);
         $this->assertNotNull($this->rows('reports')[1]['task_id'], 'the others keep theirs');
+    }
+
+    public function testACardThatMovesTheMomentItIsMadeIsNotKept(): void
+    {
+        $this->allow();
+        $private = $this->project('Private');
+        // As an automatic action would.
+        $this->container['dispatcher']->addListener(TaskModel::EVENT_CREATE, function ($event) use ($private): void {
+            $this->container['taskProjectMoveModel']->moveToProject($event['task_id'], $private, $this->container['swimlaneModel']->getFirstActiveSwimlaneId($private), $this->container['columnModel']->getFirstColumnId($private));
+        });
+        $this->down('pay.internal.example');
+        $this->issues('create', $this->project, 'outage', 'Payments are slow', [$this->pay], 'looking', 'x', null, true);
+        $this->report(['service' => $this->service('Checkout')['key'], 'what' => 'Paying fails.']);
+        $tasks = $this->container['db']->table('tasks')->findAll();
+        $this->assertCount(3, $tasks);
+        $this->assertSame([$private], array_values(array_unique(array_map(intval(...), array_column($tasks, 'project_id')))));
+        foreach (['incidents', 'issues', 'reports'] as $table) {
+            $this->assertSame([null], array_values(array_unique(array_column($this->rows($table), 'task_id'))), $table);
+        }
+        $this->assertStringNotContainsString('Checkout: ', implode(' ', array_column($tasks, 'title')));
+    }
+
+    /** A site that is not here fails, and two minutes later one that is. @return array{int, int, int} the hidden site and when each began */
+    private function together(): array
+    {
+        $hidden = $this->site($this->project, 'hidden.example | CANARY hidden');
+        $this->down('hidden.example');
+        $this->now += 60;
+        $this->down('pay.internal.example');
+        $this->assertCount(1, $this->rows('issues'));
+        $began = array_map(intval(...), array_column($this->rows('incidents'), 'started_at', 'monitor_id'));
+        $this->assertGreaterThan($began[$hidden], $began[$this->pay]);
+
+        return [$hidden, $began[$hidden], $began[$this->pay]];
+    }
+
+    public function testWhenItBeganStaysTrueAfterOldOutagesAreForgotten(): void
+    {
+        [, , $began] = $this->together();
+        $this->issues('write', 1, 'fixing', 'We are on it.', null, true, 'Checkout fails');
+        $this->net = [];
+        $this->sweep();
+        $old = $this->outage($this->now - 60, $this->now, $this->pay);
+        $times = fn (string $part): array => array_column($this->sees()[$part], 'started_at');
+        $this->assertSame([Take::iso($began)], $times('open'));
+        $this->container['lookoutSettings']->saveLimits(['keep_days' => 90]);
+        $this->container['memoryCache']->flush();
+        $this->now += 91 * 86400;
+        $this->container['lookoutHistory']->roll($this->now, $this->now + 55);
+        $this->assertSame([], $this->container['lookoutIssues']->incidents($old), 'an outage nobody wrote about is forgotten');
+        $this->assertSame([Take::iso($began)], $times('open'));
+        $this->issues('write', 1, 'over', 'It works.');
+        $this->assertSame([Take::iso($began)], $times('past'));
+    }
+
+    public function testNoTimeOfASiteThatIsNotHereIsEverTold(): void
+    {
+        [$hidden] = $this->together();
+        $this->net = ['hidden.example' => ['error' => 'http', 'status' => 502]];
+        $this->sweep();
+        $worked = max(array_map(intval(...), array_column($this->rows('incidents'), 'ended_at')));
+        $this->now += 600;
+        $this->net = [];
+        $this->sweep();
+        $this->assertSame('over', $this->rows('issues')[0]['stage']);
+        $this->now += 3600;
+        $told = $this->now;
+        $this->issues('show', 1, true, 'Short trouble');
+        $past = fn (): array => array_intersect_key($this->sees()['past'][0], ['started_at' => 1, 'ended_at' => 1, 'someone_since' => 1]);
+        $this->assertSame(Take::iso($worked), $past()['ended_at'], 'it worked again here before the other one did');
+
+        $this->issues('edit', 1, ['monitor_ids' => [$this->shop]]);
+        $this->container['lookoutMonitors']->remove($this->container['lookoutMonitors']->find($this->pay), 1, $this->now);
+        $this->assertCount(1, $this->rows('incidents'), 'the other site\'s');
+        // Nothing is left that this page may tell but when somebody told it.
+        $only = ['started_at' => Take::iso($told), 'ended_at' => Take::iso($told), 'someone_since' => null];
+        $this->assertEquals($only, $past());
+        $this->container['lookoutMonitors']->remove($this->container['lookoutMonitors']->find($hidden), 1, $this->now);
+        $this->assertSame([], $this->rows('incidents'));
+        $this->assertEquals($only, $past());
+        $this->issues('edit', 1, ['monitor_ids' => []]);
+        $this->assertEquals($only, $past());
     }
 
     public function testADraftIsNeverWhatAReportIsAbout(): void

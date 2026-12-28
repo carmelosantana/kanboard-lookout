@@ -249,7 +249,8 @@ final class Alerts extends Base
         $tasks = [];
         foreach ($rows as $row) {
             $task = (int) ($row['incident']['task_id'] ?? 0);
-            if (!$this->isHome($task, [$row])) {
+            if ($task > 0 && (int) $this->taskFinderModel->getProjectId($task) !== (int) $row['project_id']) {
+                $this->letGo($task, [$row]);
                 $task = 0;
                 $row['incident'] = $row['incident'] === null ? null : ['task_id' => null] + $row['incident'];
             }
@@ -324,34 +325,34 @@ final class Alerts extends Base
         [$title, $body] = $this->lookoutWords->message($rows);
         $kind = $rows[0]['kind'];
         $task = (int) ($rows[0]['incident']['task_id'] ?? 0);
-        if ($this->isHome($task, $rows)) {
-            return (bool) $this->commentModel->create(['task_id' => $task, 'user_id' => 0, 'comment' => $title . "\n\n" . $body, 'reference' => '']);
+        $project = (int) $rows[0]['project_id'];
+        $said = $this->lookoutLane->say($task, $project, $title . "\n\n" . $body);
+        if ($said !== null) {
+            return $said;
         }
+        $this->letGo($task, $rows);
         if ($kind === 'up') { // a task someone deleted needs no news of the recovery
             return true;
         }
-        $task = $this->taskCreationModel->create(['project_id' => $rows[0]['project_id'], 'title' => $title, 'description' => $body, 'color_id' => $kind === 'down' ? 'red' : 'yellow']
-            + ($kind === 'down' ? $this->lookoutLane->place((int) $rows[0]['project_id']) : [])
+        $task = (int) $this->taskCreationModel->create(['project_id' => $project, 'title' => $title, 'description' => $body, 'color_id' => $kind === 'down' ? 'red' : 'yellow']
+            + ($kind === 'down' ? $this->lookoutLane->place($project) : [])
             + ($kind === 'cert' ? ['date_due' => min(array_map(static fn (array $r): int => (int) $r['monitor']['cert_until'], $rows))] : []));
-        if ($task > 0 && $kind === 'down') {
-            $this->db->table(Incidents::TABLE)->in('id', array_column($rows, 'incident_id'))->update(['task_id' => $task]);
-            $this->lookoutIssues->carded(array_map(intval(...), array_column($rows, 'incident_id')), $task);
+        if ($kind === 'down') {
+            $this->lookoutLane->held($task, $project, function () use ($rows, $task): void {
+                $this->db->table(Incidents::TABLE)->in('id', array_column($rows, 'incident_id'))->update(['task_id' => $task]);
+                $this->lookoutIssues->carded(array_map(intval(...), array_column($rows, 'incident_id')), $task);
+            });
         }
 
         return $task > 0;
     }
 
-    /** Whether the task is still in the project. One that was deleted, or moved to people who have no business with this news, is let go. */
-    private function isHome(int $task, array $rows): bool
+    /** The task was deleted, or moved to people who have no business with this news. */
+    private function letGo(int $task, array $rows): void
     {
-        if ($task > 0 && (int) $this->taskFinderModel->getProjectId($task) === (int) $rows[0]['project_id']) {
-            return true;
-        }
         if ($task > 0) {
-            $this->db->table(Incidents::TABLE)->in('id', array_column($rows, 'incident_id'))->update(['task_id' => null]);
+            $this->db->table(Incidents::TABLE)->in('id', array_column($rows, 'incident_id'))->eq('task_id', $task)->update(['task_id' => null]);
         }
-
-        return false;
     }
 
     /** Somebody who can get mail right now. */

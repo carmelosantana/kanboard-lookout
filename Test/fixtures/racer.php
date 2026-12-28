@@ -44,6 +44,17 @@ if ($task['call'] === 'prepare') {
     $container['lookoutIncidents']->open($container['lookoutMonitors']->find($made['id']), time(), time(), 'timeout', null);
     exit('ready');
 }
+if ($task['call'] === 'cards') { // a report's, an outage's that is over and was told, and the one the next report will get
+    $container['projectModel']->create(['name' => 'Private']);
+    foreach (['Report', 'Outage', 'Form'] as $title) {
+        $container['taskCreationModel']->create(['project_id' => 1, 'title' => $title, 'description' => 'As it was']);
+    }
+    $db = $container['db'];
+    $db->table('lookout_reports')->insert(['project_id' => 1, 'page_id' => 1, 'secret_hash' => 'h', 'at' => time(), 'state' => 'received', 'task_id' => 1]);
+    $db->table('lookout_incidents')->eq('id', 1)->update(['task_id' => 2, 'ended_at' => time()]);
+    $db->table('lookout_outbox')->insert(['project_id' => 1, 'monitor_id' => 1, 'incident_id' => 1, 'about' => 'down:1:1', 'kind' => 'down', 'channel' => 'task', 'created_at' => 1, 'due_at' => 1, 'sent_at' => 1, 'outcome' => 'sent']);
+    exit('ready');
+}
 $container['lookoutAccess'] = static fn (Container $c): object => new class ($c) {
     public function __construct(private Container $c)
     {
@@ -57,6 +68,16 @@ $container['lookoutAccess'] = static fn (Container $c): object => new class ($c)
     public function need(string $action, int $project): int
     {
         return $project;
+    }
+
+    public function report(string $action, int $id): array
+    {
+        return $this->c['lookoutReports']->find($id);
+    }
+
+    public function issue(string $action, int $id): array
+    {
+        return $this->c['lookoutIssues']->find($id);
     }
 
     public function userId(): int
@@ -80,12 +101,16 @@ $container['lookoutAsk'] = $container->protect(static function (array $specs) us
 
     return []; // no answer yet
 });
-$container['lookoutIntake'] = static fn (): object => new class {
+$container['lookoutIntake'] = static fn (): object => new class ($task['call'] === 'moving' ? 3 : 0) {
+    public function __construct(private int $card)
+    {
+    }
+
     public function hand(): array
     {
         usleep(20000);
 
-        return ['status' => 202, 'task' => 0];
+        return ['status' => 202, 'task' => $this->card];
     }
 };
 $n = $task['with'];
@@ -93,6 +118,17 @@ $now = $task['now'];
 $container['db']->table('settings')->count();
 while (microtime(true) < $task['at']) {
     usleep(200);
+}
+if ($task['call'] === 'moving') {
+    $db = $container['db'];
+    if ($n === 0) {
+        $db->startTransaction();
+        $db->execute('UPDATE tasks SET project_id = 2');
+        usleep(900000);
+        $db->closeTransaction();
+        exit('moved');
+    }
+    usleep(300000);
 }
 echo json_encode(match ($task['call']) {
     'add' => $container['lookoutMonitors']->add(1, "s$n.example", $now),
@@ -108,6 +144,11 @@ echo json_encode(match ($task['call']) {
     }),
     'most' => Kanboard\Plugin\Lookout\Model\Reports::most(1, 'f', time()),
     'report' => $container['lookoutReports']->send(['id' => 1, 'project_id' => 1], ['service' => 'other', 'what' => 'x', 'once' => str_pad((string) $n, 22, 'a')], '203.0.113.9')['status'],
+    'moving' => match ($n) {
+        1 => $container['lookoutPageActions']->link(1, 1),
+        2 => $container['lookoutAlerts']->run($now, $now + 50),
+        3 => $container['lookoutReports']->send(['id' => 1, 'project_id' => 1], ['service' => 'other', 'what' => 'x', 'once' => str_repeat('b', 22)], '203.0.113.9')['status'],
+    },
     'column' => $container['lookoutIssueActions']->setColumn(1, 1 + $n % 4, 'fixing'),
     'choice' => $container['lookoutSettings']->saveProject(1, [['task', 'email', 'footfall', 'stopped', 'left', 'refused'][$n % 6] => [false, true, false, 7, [7], [7 => 'dns']][$n % 6]]),
 });

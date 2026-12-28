@@ -74,6 +74,19 @@ class RaceTest extends Base
         $this->assertSame((int) $this->race('most', 1)[0], $this->number('SELECT COUNT(*) FROM lookout_reports'));
     }
 
+    public function testNothingIsWrittenOnACardThatIsBeingMovedAway(): void
+    {
+        $this->assertSame(['ready'], $this->race('cards', 1));
+        $cards = fn (): array => $this->pdo()->query('SELECT project_id, title, description FROM tasks ORDER BY id')->fetchAll(PDO::FETCH_NUM);
+        $before = $cards();
+        // One moves them all and takes its time. Meanwhile one links a report, one tells of a recovery and one takes a new report.
+        $said = $this->race('moving', 4);
+        $this->assertSame('303', $said[3]);
+        $this->assertEquals(array_map(static fn (array $c): array => [2, $c[1], $c[2]], $before), $cards());
+        $this->assertSame(0, $this->number('SELECT COUNT(*) FROM comments'));
+        $this->assertSame(1, $this->number('SELECT COUNT(*) FROM lookout_reports WHERE id > 1 AND task_id IS NULL'), 'the new report does not keep it');
+    }
+
     /** @return list<string> what each process printed */
     private function race(string $call, int $count = self::AT_ONCE): array
     {
