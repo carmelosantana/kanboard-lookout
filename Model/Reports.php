@@ -66,7 +66,7 @@ final class Reports extends Base
             $this->db->table(self::TABLE)->eq('id', $row)->update(['task_id' => $task]);
             $first = trim(strtok($what, "\n"));
             $this->taskModificationModel->update(['id' => $task, 'title' => $about . ': ' . (mb_strlen($first) > 90 ? mb_substr($first, 0, 89) . '…' : $first)], false);
-            $this->relate((int) $page['project_id'], $task, (int) ($issue['task_id'] ?? 0));
+            $this->point((int) $page['project_id'], $task, $issue);
         }
 
         return ['status' => 303];
@@ -181,11 +181,19 @@ final class Reports extends Base
             ?: ($open()->eq('shown', 0)->inSubquery('id', $this->db->table('lookout_issue_incidents')->columns('issue_id')->inSubquery('incident_id', $down))->findOne() ?: null);
     }
 
-    /** Both cards name each other, as long as both are in this project. Kanboard shows a linked card's title to whoever sees the link. */
-    public function relate(int $project, int $task, int $other): void
+    /**
+     * The card of a report ends with the way to its issue. Kanboard's own links between cards are no use here: they show
+     * the other card's title, project and column to people who may not open it, also after it went to another project.
+     */
+    public function point(int $project, int $task, ?array $issue): void
     {
-        if ($task !== $other && $this->isHome($task, $project) && $this->isHome($other, $project)) {
-            $this->taskLinkModel->create($task, $other, 1); // "relates to", which every Kanboard has
+        if (!$this->isHome($task, $project)) {
+            return;
+        }
+        $text = (string) $this->db->table('tasks')->eq('id', $task)->findOneColumn('description');
+        $new = preg_replace('/\n\n\[' . preg_quote(e('Open the issue'), '/') . '\]\([^()\s]*\)\z/', '', $text) . ($issue === null ? '' : "\n\n" . $this->lookoutLane->link($issue));
+        if ($new !== $text) {
+            $this->taskModificationModel->update(['id' => $task, 'description' => $new], false);
         }
     }
 

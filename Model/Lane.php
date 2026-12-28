@@ -47,10 +47,16 @@ final class Lane extends Base
         }
         $task = (int) $this->taskCreationModel->create($place + [
             'project_id' => $project, 'title' => $this->lookoutIssues->name($issue), 'color_id' => $issue['kind'] === 'planned' ? 'blue' : 'red',
-            'description' => implode("\n\n", array_column($this->lookoutIssues->updates((int) $issue['id'], false), 'body')) . "\n\n" . '[' . e('Open the issue') . '](' . $this->helper->url->to('LookoutController', 'issue', ['plugin' => 'Lookout', 'project_id' => $project, 'id' => $issue['id']], '', true) . ')',
+            'description' => implode("\n\n", array_column($this->lookoutIssues->updates((int) $issue['id'], false), 'body')) . "\n\n" . $this->link($issue),
         ] + ($issue['kind'] === 'planned' ? ['date_started' => (int) $issue['started_at'], 'date_due' => (int) $issue['ended_at']] : []));
 
         return $task > 0 ? $task : null;
+    }
+
+    /** For a card's text. Whoever follows it needs the right to read the issue. */
+    public function link(array $issue): string
+    {
+        return '[' . e('Open the issue') . '](' . $this->helper->url->to('LookoutController', 'issue', ['plugin' => 'Lookout', 'project_id' => $issue['project_id'], 'id' => $issue['id']], '', true) . ')';
     }
 
     /** A card went to another project, so it is not ours any more. Whatever had it can get a new one here. */

@@ -719,6 +719,27 @@ class PublicPageTest extends LookoutTestCase
         $this->assertCount(100, $seen['past']);
     }
 
+    public function testTheCardOfAReportLeadsToItsIssueWithoutTellingAnythingAboutIt(): void
+    {
+        $this->allow();
+        $words = fn (int $report): string => $this->container['taskFinderModel']->getById($this->rows('reports')[$report - 1]['task_id'])['description'];
+        $first = $this->issues('create', $this->project, 'outage', 'Payments are slow', [$this->pay], 'looking', 'x', null, true);
+        $second = $this->issues('create', $this->project, 'outage', 'Photos are gone', [], 'looking', 'x', null, true);
+        $leads = static fn (array $issue): string => '~\A[^\[]*Paying fails\.[^\[]*\n\n\[Open the issue\]\(http[^)]*id=' . $issue['id'] . '\)\z~';
+        $this->report(['service' => $this->service('Checkout')['key'], 'what' => 'Paying fails.', 'email' => 'lena@example.org']);
+        $this->assertMatchesRegularExpression($leads($first), str_replace('&amp;', '&', $words(1)));
+        $do = $this->container['lookoutPageActions'];
+        $do->link(1, $second['id']);
+        $this->assertMatchesRegularExpression($leads($second), str_replace('&amp;', '&', $words(1)), 'only the one it is about now');
+        $do->link(1, null);
+        $this->assertStringNotContainsString('Open the issue', $words(1));
+        $this->assertStringContainsString('lena@example.org', $words(1), 'and what the visitor wrote stays');
+        $do->link(1, $first['id']);
+        $this->assertStringNotContainsString('Payments are slow', $words(1));
+        // Kanboard shows the title of a linked card, as it is now, to people who may not open it.
+        $this->assertSame([], $this->container['db']->table('task_has_links')->findAll());
+    }
+
     /** An outage with an issue of its own, or in this one, or from before there were any. @return int the issue */
     private function outage(int $started, ?int $ended, int $monitor, ?int $issue = null, bool $alone = false): int
     {
@@ -779,7 +800,7 @@ class PublicPageTest extends LookoutTestCase
         $this->report(['service' => $this->service('Checkout')['key'], 'what' => 'Paying fails.']);
         $this->container['lookoutPageActions']->link(1, $id['id']);
         $this->container['lookoutPageActions']->link(2, $id['id']);
-        $this->assertSame([], $this->container['db']->table('task_has_links')->findAll());
+        $this->assertStringNotContainsString('Open the issue', $this->container['taskFinderModel']->getById($told)['description']);
 
         $this->container['db']->table('tasks')->in('id', [$card, $told])->update(['project_id' => $this->project]);
         $move($card);

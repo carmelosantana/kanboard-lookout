@@ -91,7 +91,7 @@ final class PageActions extends Base
 
             return [$report, $target];
         });
-        $this->lookoutReports->relate((int) $report['project_id'], (int) $report['task_id'], (int) ($target['task_id'] ?? 0));
+        $this->lookoutReports->point((int) $report['project_id'], (int) $report['task_id'], $target);
 
         return ['report' => $this->report($this->lookoutReports->find((int) $report['id']))];
     }
