@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.1.0
+## 1.1.0 — 2026-12-30
 
 - A public uptime page, with Porch: what works, what is wrong, who is on it and when the next update comes, on your own
   domain. It shows only the names and sites a manager chose.
